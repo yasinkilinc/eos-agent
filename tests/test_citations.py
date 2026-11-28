@@ -124,3 +124,38 @@ def test_eos_cite_reads_an_answer_and_exits_non_zero_on_a_problem(tmp_path):
     bad = subprocess.run(eos + ["cite", str(tmp_path)], input="src/billing.py:5 `total = amount * 9`",
                          capture_output=True, text=True)
     assert bad.returncode == 1 and "is not at those lines" in bad.stdout
+
+
+# --- a checkout behind its upstream: the upstream is the current code ---------------------
+
+
+def _behind_clone(tmp_path):
+    """A clone one commit behind origin: the file has 2 lines here, 5 at origin."""
+    import subprocess
+
+    def git(cwd, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True,
+                       capture_output=True)
+
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git(origin, "init", "-q", "-b", "main")
+    (origin / "Page.js").write_text("a\nb\n", encoding="utf-8")
+    git(origin, "add", "Page.js")
+    git(origin, "commit", "-q", "-m", "short")
+    (origin / "Page.js").write_text("a\nb\nc\nd\ne\n", encoding="utf-8")
+    git(origin, "commit", "-q", "-am", "long")
+    clone = tmp_path / "clone"
+    git(tmp_path, "clone", "-q", str(origin), str(clone))
+    git(clone, "reset", "-q", "--hard", "HEAD~1")
+    return clone / "Page.js"
+
+
+def test_a_line_that_exists_at_the_upstream_is_not_wrong_in_a_checkout_behind_it(tmp_path):
+    page = _behind_clone(tmp_path)
+    assert citations.wrong(f"{page}:4 is the helper", [tmp_path]) == []
+
+
+def test_a_checkout_behind_its_upstream_is_judged_at_the_upstream(tmp_path):
+    page = _behind_clone(tmp_path)
+    assert citations.wrong(f"{page}:9", [tmp_path]) == [f"{page}:9 -- the file has 5 lines at origin/main"]

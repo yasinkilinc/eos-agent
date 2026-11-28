@@ -2,6 +2,14 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.10.2
+
+- **A reference is checked against the current code.** In a checkout behind its upstream the
+  citation check (Stop and SubagentStop hooks, `eos cite`) reads the file as the upstream has
+  it, as of the last fetch, and names it: `the file has 1428 lines at origin/master`. A line
+  that exists only upstream is no longer reported as past the end; a file the upstream lacks
+  is read from the working tree.
+
 ## What changed in 2.10.1
 
 - **The session registry for programs.** `eos sessions --json [--all]` prints the records as

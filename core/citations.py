@@ -7,14 +7,20 @@ a relative path found under none of the bases, which may belong to another
 repository, and a path abbreviated with `...` -- is left alone: the reader of this list stops a subagent, and a
 false alarm there costs more than a missed one.
 
+A checkout behind its upstream is not the current code: there a file is judged
+as the upstream has it (as of the last fetch; the check never fetches), and a
+file the upstream lacks falls back to the working tree.
+
 Depth 1 (`misquoted`, `eos cite`): a quote placed right after a reference --
 `` path:12 `code` `` or a fenced block after a line ending in the reference --
 must be found within two lines of the range it cites.
 """
 from __future__ import annotations
 
+import functools
 import os
 import re
+import subprocess
 from pathlib import Path
 
 # A file name with an extension, then a line (or a range, whose end is checked).
@@ -36,14 +42,53 @@ def references(text: str) -> list[tuple[str, int]]:
     return found
 
 
-def _lines(path: Path) -> int | None:
+def _git(cwd: Path, *args: str) -> str | None:
+    try:
+        done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+@functools.lru_cache(maxsize=64)
+def _behind(directory: Path) -> tuple[Path, str] | None:
+    """(repository root, upstream name) when the checkout is behind its upstream."""
+    top = _git(directory, "rev-parse", "--show-toplevel")
+    upstream = _git(directory, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+    if not top or not upstream:
+        return None
+    count = _git(directory, "rev-list", "--count", "HEAD..@{u}")
+    return (Path(top), upstream) if count and count != "0" else None
+
+
+def _content(path: Path) -> tuple[bytes, str] | None:
+    """The file's bytes and where they were read: the upstream when the checkout
+    is behind it and has the file there, else the working tree ("")."""
+    behind = _behind(path.resolve().parent)
+    if behind:
+        top, upstream = behind
+        try:
+            done = subprocess.run(["git", "show", f"{upstream}:{path.resolve().relative_to(top).as_posix()}"],
+                                  cwd=top, capture_output=True, timeout=5)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            done = None
+        if done is not None and done.returncode == 0 and len(done.stdout) <= MAX_BYTES:
+            return done.stdout, upstream
     try:
         if path.stat().st_size > MAX_BYTES:
             return None
-        data = path.read_bytes()
+        return path.read_bytes(), ""
     except OSError:
         return None
+
+
+def _count(data: bytes) -> int:
     return data.count(b"\n") + (0 if data.endswith(b"\n") or not data else 1)
+
+
+def _lines(path: Path) -> int | None:
+    content = _content(path)
+    return None if content is None else _count(content[0])
 
 
 def _here(path: Path, bases: list[str | Path]) -> bool:
@@ -67,9 +112,12 @@ def wrong(text: str, bases: list[str | Path]) -> list[str]:
             if os.path.isabs(path) and _here(Path(path), bases):
                 problems.append(f"{path}:{line} -- no such file")
             continue
-        count = _lines(existing)
-        if count is not None and line > count:
-            problems.append(f"{path}:{line} -- the file has {count} lines")
+        content = _content(existing)
+        if content is None:
+            continue
+        count, where = _count(content[0]), content[1]
+        if line > count:
+            problems.append(f"{path}:{line} -- the file has {count} lines" + (f" at {where}" if where else ""))
     return problems
 
 
@@ -119,12 +167,10 @@ def misquoted(text: str, bases: list[str | Path]) -> list[str]:
                 or ("/" in quote and not any(c.isspace() for c in quote))):
             continue  # an abbreviation, another reference or a path is not a quote
         existing = _resolve(path, bases)
-        if existing is None or (_lines(existing) or 0) < start:
+        content = _content(existing) if existing is not None else None
+        if content is None or _count(content[0]) < start:
             continue  # a missing file or line is `wrong`'s to report
-        try:
-            lines = existing.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            continue
+        lines = content[0].decode("utf-8", errors="replace").splitlines()
         window = _squash("\n".join(lines[max(start - 1 - SLACK_LINES, 0):end + SLACK_LINES]))
         if _squash(quote) not in window:
             reference = f"{path}:{start}" + (f"-{end}" if end != start else "")
