@@ -2,7 +2,7 @@
 
 Every EOS release, newest first.
 
-## What changed in 2.10.3
+## What changed in 2.10.4
 
 - **Subagents run in Claude Code's auto mode.** Auto mode reviews a call before the
   PreToolUse hooks and refuses one a hook changed, so every subagent call failed while
@@ -12,6 +12,10 @@ Every EOS release, newest first.
   resent call passes and auto mode reviews what runs. SubagentStart context cannot carry
   them: a background subagent's reaches the parent. A prompt that already holds a handoff
   gets no second one. Other modes and Devin keep the prompt rewrite.
+## What changed in 2.10.3
+
+- Auto mode: the first fix handed the suffix and handoff over as SubagentStart context; a
+  background subagent's reaches the parent, so 2.10.4 replaces it.
 - **The note gate never blocks.** A Stop block left the answer on screen and printed the
   rewrite under it, so a gated answer was read twice; the finding now goes to the next
   user prompt, once.
