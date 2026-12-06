@@ -1182,3 +1182,44 @@ def test_a_message_the_harness_relays_gets_no_brief(project, monkeypatch, capsys
                     '<system-reminder id="cc013a63">\nAnother Claude session sent a message',
                     "<task-notification>\n<task-id>a1</task-id>"):
         assert _hook(monkeypatch, capsys, "user-prompt", _payload(project, prompt=relayed)).out == ""
+
+
+# --- auto mode: a hook may not change a subagent call (2026-12-06) ------------------------
+
+
+def test_in_auto_mode_the_subagent_call_is_left_unchanged(project, monkeypatch, capsys):
+    """Claude Code's auto mode reviews the call before PreToolUse hooks run and
+    refuses one a hook changed ("a hook changed this call's input"): every
+    subagent call failed while a handoff or a suffix was configured."""
+    _hooks_config(project, 'handoff_tokens = 400\nsubagent_suffix = "Final report in Turkish."\n')
+    _open_run(project)
+    call = _payload(project, tool_name="Agent", permission_mode="auto",
+                    tool_input={"prompt": "check the tracker ticket for the release", "subagent_type": "Explore"})
+    assert _hook(monkeypatch, capsys, "pre-agent", call).out == ""
+
+
+def test_in_auto_mode_the_subagent_gets_the_suffix_and_handoff_when_it_starts(project, monkeypatch, capsys):
+    _hooks_config(project, 'handoff_tokens = 400\nsubagent_suffix = "Final report in Turkish."\n')
+    run = _open_run(project)
+    call = _payload(project, tool_name="Agent", permission_mode="auto",
+                    tool_input={"prompt": "check the tracker ticket for the release", "subagent_type": "Explore"})
+    _hook(monkeypatch, capsys, "pre-agent", call)
+    start = _payload(project, agent_id="a1", agent_type="Explore", hook_event_name="SubagentStart")
+    out = json.loads(_hook(monkeypatch, capsys, "subagent-start", start).out)["hookSpecificOutput"]
+    assert out["hookEventName"] == "SubagentStart"
+    assert out["additionalContext"].startswith("Final report in Turkish.")
+    assert "EOS handoff" in out["additionalContext"] and run.id in out["additionalContext"]
+    again = _payload(project, agent_id="a2", agent_type="Explore", hook_event_name="SubagentStart")
+    assert _hook(monkeypatch, capsys, "subagent-start", again).out == ""                     # given once
+
+
+def test_a_pending_handoff_goes_only_to_a_subagent_of_its_type(project, monkeypatch, capsys):
+    _hooks_config(project, 'subagent_suffix = "Final report in Turkish."\n')
+    call = _payload(project, tool_name="Agent", permission_mode="auto",
+                    tool_input={"prompt": "check the tracker ticket", "subagent_type": ""})
+    _hook(monkeypatch, capsys, "pre-agent", call)
+    other = _payload(project, agent_id="a1", agent_type="Explore", hook_event_name="SubagentStart")
+    assert _hook(monkeypatch, capsys, "subagent-start", other).out == ""
+    mine = _payload(project, agent_id="a2", agent_type="general-purpose", hook_event_name="SubagentStart")
+    out = json.loads(_hook(monkeypatch, capsys, "subagent-start", mine).out)["hookSpecificOutput"]
+    assert out["additionalContext"] == "Final report in Turkish."

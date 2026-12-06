@@ -61,7 +61,9 @@ def _edit_and_stop(monkeypatch, capsys, cwd: Path, path: Path, text: str) -> str
     _hook(monkeypatch, capsys, "post-tool", {"session_id": "s1", "cwd": str(cwd), "tool_name": "Edit",
                                              "tool_input": {"file_path": str(path)}, "tool_use_id": "t1"})
     out = _hook(monkeypatch, capsys, "stop", {"session_id": "s1", "cwd": str(cwd)})
-    return json.loads(out)["reason"] if out.strip() else ""
+    assert '"block"' not in out, out
+    carried = hooks._carried_note("s1")
+    return carried.split("\n", 1)[1] if carried else ""
 
 
 def test_a_note_on_a_script_is_asked_about_when_the_script_changes(state, monkeypatch, capsys):

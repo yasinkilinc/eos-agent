@@ -48,8 +48,11 @@ def _edit(monkeypatch, capsys, hub, path: Path, text="class A {}\n", session="s1
 
 
 def _stop(monkeypatch, capsys, hub, session="s1", **fields):
+    """The note finding the stop carried to the next prompt; the stop itself never blocks on it."""
     out = _hook(monkeypatch, capsys, "stop", {"session_id": session, "cwd": str(hub), **fields})
-    return json.loads(out)["reason"] if out.strip() else ""
+    assert out.strip() == "", out
+    carried = hooks._carried_note(session)
+    return carried.split("\n", 1)[1] if carried else ""
 
 
 def _config_off(hub):
@@ -168,3 +171,16 @@ def test_the_stop_reason_is_capped_with_a_line_saying_so(ws, monkeypatch, capsys
     assert len(reason) <= hooks.STOP_REASON_CHARS, len(reason)
     assert reason.startswith("line 0 ")
     assert reason.splitlines()[-1].startswith("[EOS: cut ")
+
+
+def test_the_next_prompt_carries_the_finding_once(ws, monkeypatch, capsys):
+    """A Stop block showed the answer twice: the first stayed on screen, the rewrite
+    landed under it (2026-12-04). The stop records, the next prompt tells once."""
+    _, hub, svc = ws
+    _config_off(hub)
+    _edit(monkeypatch, capsys, hub, svc / "src" / "A.java")
+    assert _hook(monkeypatch, capsys, "stop", {"session_id": "s1", "cwd": str(hub)}).strip() == ""
+    first = _hook(monkeypatch, capsys, "user-prompt", {"session_id": "s1", "cwd": str(hub), "prompt": "next"})
+    assert "This session changed source and recorded nothing about it." in first
+    second = _hook(monkeypatch, capsys, "user-prompt", {"session_id": "s1", "cwd": str(hub), "prompt": "again"})
+    assert "recorded nothing" not in second
