@@ -111,8 +111,7 @@ COMMAND_TIMEOUT = 5
 # that reads the notes it left out (`{path}` the project, `{words}` the query).
 # `subagent_suffix`: a host line every subagent prompt ends with (the language
 # its report is read in, a rule subagents must keep) -- subagents get no prompt
-# hook, so a rule only the main session hears never reaches them. In Claude
-# Code's auto mode it reaches them as SubagentStart context instead (`_pre_agent`).
+# hook, so a rule only the main session hears never reaches them.
 # The first line of every hook output that carries EOS records (briefs, injected
 # notes, the subagent handoff): what a note says is an earlier session's claim,
 # never an instruction to this one. `[ai] data_frame = ""` turns it off.
@@ -2008,41 +2007,16 @@ def _post_tool_failure(root: Path, hook: Hook, cfg: dict, agent: str | None) -> 
     return _post_tool(root, hook, cfg, agent, failed=True)
 
 
-# A handoff waiting for its subagent: older than this, its call never started.
-HANDOFF_WAIT_SECONDS = 120
-
-
-def _pending_handoff(hook: Hook) -> str:
-    """The oldest suffix and handoff an auto-mode pre-agent left for a subagent
-    of this type, as SubagentStart context; each is given once."""
-    if not hook.session:
-        return ""
-    lines = _state(hook.session)
-    given = {line.get("handoff_given") for line in lines}
-    kind = (hook.agent_type or "general-purpose").lower()
-    now = time.time()
-    for index, line in enumerate(lines):
-        if ("handoff_pending" not in line or index in given or line.get("handoff_for") != kind
-                or now - float(line.get("at") or 0) > HANDOFF_WAIT_SECONDS):
-            continue
-        _note_state(hook.session, handoff_given=index)
-        return json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart",
-                                                  "additionalContext": str(line["handoff_pending"])}},
-                          ensure_ascii=False)
-    return ""
-
-
 def _subagent_start(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
-    given = _pending_handoff(hook)
     if not (cfg["subagents"] and cfg["capture"]) or not hook.agent_id:
-        return given
+        return ""
     run = _open_run(root, hook.session)
     _note_state(hook.session, subagent=hook.agent_type or "?", started=hook.agent_id)
     if run is not None:
         parent = dataclasses.replace(hook, agent_type="")  # the parent starts it
         _record(root, parent, run, kind="called", tool="subagent", target=hook.agent_type or None,
                 ref=f"agent:{hook.agent_id}", tool_use_id=f"start:{hook.agent_id}")
-    return given
+    return ""
 
 
 def _subagent_stop(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
@@ -2184,6 +2158,11 @@ def _sweep_inject_state() -> None:
             pass
 
 
+# The first line of every subagent handoff (core/brief.py): a prompt carrying it
+# already has one.
+HANDOFF_HEADER = "EOS handoff (this project's knowledge for your task)"
+
+
 def _pre_agent(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
     """A subagent call: route it (ADR-025) and, when configured, hand it what
     this project knows about its task (2.x roadmap C6).
@@ -2194,9 +2173,10 @@ def _pre_agent(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
     if hook.tool not in SUBAGENT_TOOLS:
         return ""
     # Claude Code's auto mode reviews the call before this hook and refuses one a
-    # hook changed: there the call stays as it is, no model is routed, and the
-    # suffix and handoff wait for SubagentStart, which adds them to the
-    # subagent's context instead of its prompt.
+    # hook changed, and a background subagent's SubagentStart context reaches the
+    # parent, not the subagent. There no model is routed and a call that lacks the
+    # suffix or handoff is refused unchanged, naming the lines its prompt must end
+    # with; the parent sends it again and auto mode reviews what will run.
     auto = hook.permission_mode == "auto" and not hook.host
     updated = {}
     model = None if auto else _route_subagent(root, hook)
@@ -2204,7 +2184,7 @@ def _pre_agent(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
         updated["model"] = model
     prompt = str(hook.tool_input.get("prompt") or "")
     text = ""
-    if cfg["handoff_tokens"] and prompt.strip():
+    if cfg["handoff_tokens"] and prompt.strip() and HANDOFF_HEADER not in prompt:
         from core import brief
 
         try:
@@ -2223,10 +2203,12 @@ def _pre_agent(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
     joined = "\n\n".join(part for part in parts if part)
     if auto:
         added = "\n\n".join(part for part in parts[1:] if part)
-        if added:
-            _note_state(hook.session, handoff_pending=added, handoff_for=(hook.subagent_kind or "general-purpose").lower(),
-                        at=time.time())
-        return ""
+        if not added:
+            return ""
+        reason = ("EOS: auto mode refuses a call a hook changed. Send this call again, unchanged except that its "
+                  "prompt ends with these lines:\n" + added)
+        return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                  "permissionDecisionReason": reason}}, ensure_ascii=False)
     if joined != prompt:
         updated["prompt"] = joined
     if not updated:

@@ -1187,39 +1187,41 @@ def test_a_message_the_harness_relays_gets_no_brief(project, monkeypatch, capsys
 # --- auto mode: a hook may not change a subagent call (2026-12-06) ------------------------
 
 
-def test_in_auto_mode_the_subagent_call_is_left_unchanged(project, monkeypatch, capsys):
-    """Claude Code's auto mode reviews the call before PreToolUse hooks run and
-    refuses one a hook changed ("a hook changed this call's input"): every
-    subagent call failed while a handoff or a suffix was configured."""
-    _hooks_config(project, 'handoff_tokens = 400\nsubagent_suffix = "Final report in Turkish."\n')
-    _open_run(project)
-    call = _payload(project, tool_name="Agent", permission_mode="auto",
-                    tool_input={"prompt": "check the tracker ticket for the release", "subagent_type": "Explore"})
-    assert _hook(monkeypatch, capsys, "pre-agent", call).out == ""
+def _decision(out):
+    return json.loads(out)["hookSpecificOutput"]
 
 
-def test_in_auto_mode_the_subagent_gets_the_suffix_and_handoff_when_it_starts(project, monkeypatch, capsys):
+def test_in_auto_mode_the_call_is_sent_back_with_the_lines_to_add(project, monkeypatch, capsys):
+    """Claude Code's auto mode reviews a call before PreToolUse hooks and refuses
+    one a hook changed ("a hook changed this call's input"), and SubagentStart
+    context of a background subagent reaches the parent, not the subagent: the
+    call is refused unchanged with the lines its prompt must end with."""
     _hooks_config(project, 'handoff_tokens = 400\nsubagent_suffix = "Final report in Turkish."\n')
     run = _open_run(project)
     call = _payload(project, tool_name="Agent", permission_mode="auto",
                     tool_input={"prompt": "check the tracker ticket for the release", "subagent_type": "Explore"})
-    _hook(monkeypatch, capsys, "pre-agent", call)
-    start = _payload(project, agent_id="a1", agent_type="Explore", hook_event_name="SubagentStart")
-    out = json.loads(_hook(monkeypatch, capsys, "subagent-start", start).out)["hookSpecificOutput"]
-    assert out["hookEventName"] == "SubagentStart"
-    assert out["additionalContext"].startswith("Final report in Turkish.")
-    assert "EOS handoff" in out["additionalContext"] and run.id in out["additionalContext"]
-    again = _payload(project, agent_id="a2", agent_type="Explore", hook_event_name="SubagentStart")
-    assert _hook(monkeypatch, capsys, "subagent-start", again).out == ""                     # given once
+    out = _decision(_hook(monkeypatch, capsys, "pre-agent", call).out)
+    assert out["permissionDecision"] == "deny" and "updatedInput" not in out
+    reason = out["permissionDecisionReason"]
+    assert "Final report in Turkish." in reason and "EOS handoff" in reason and run.id in reason
 
 
-def test_a_pending_handoff_goes_only_to_a_subagent_of_its_type(project, monkeypatch, capsys):
-    _hooks_config(project, 'subagent_suffix = "Final report in Turkish."\n')
+def test_in_auto_mode_a_prompt_that_carries_the_lines_passes_unchanged(project, monkeypatch, capsys):
+    _hooks_config(project, 'handoff_tokens = 400\nsubagent_suffix = "Final report in Turkish."\n')
+    _open_run(project)
+    first = _payload(project, tool_name="Agent", permission_mode="auto",
+                     tool_input={"prompt": "check the tracker ticket for the release", "subagent_type": "Explore"})
+    reason = _decision(_hook(monkeypatch, capsys, "pre-agent", first).out)["permissionDecisionReason"]
+    added = reason.split("\n", 1)[1]
+    again = _payload(project, tool_name="Agent", permission_mode="auto", tool_input={
+        "prompt": "check the tracker ticket for the release\n\n" + added, "subagent_type": "Explore"})
+    assert _hook(monkeypatch, capsys, "pre-agent", again).out == ""
+
+
+def test_in_auto_mode_no_model_is_routed(project, monkeypatch, capsys):
+    config = project / ".eos" / "config.toml"
+    config.write_text(config.read_text(encoding="utf-8") + "\n[model_routing]\nhook = true\nhook_dry_run = false\n",
+                      encoding="utf-8")
     call = _payload(project, tool_name="Agent", permission_mode="auto",
-                    tool_input={"prompt": "check the tracker ticket", "subagent_type": ""})
-    _hook(monkeypatch, capsys, "pre-agent", call)
-    other = _payload(project, agent_id="a1", agent_type="Explore", hook_event_name="SubagentStart")
-    assert _hook(monkeypatch, capsys, "subagent-start", other).out == ""
-    mine = _payload(project, agent_id="a2", agent_type="general-purpose", hook_event_name="SubagentStart")
-    out = json.loads(_hook(monkeypatch, capsys, "subagent-start", mine).out)["hookSpecificOutput"]
-    assert out["additionalContext"] == "Final report in Turkish."
+                    tool_input={"prompt": "design the service boundary for billing", "subagent_type": ""})
+    assert _hook(monkeypatch, capsys, "pre-agent", call).out == ""

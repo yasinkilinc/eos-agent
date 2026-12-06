@@ -7,10 +7,11 @@ Every EOS release, newest first.
 - **Subagents run in Claude Code's auto mode.** Auto mode reviews a call before the
   PreToolUse hooks and refuses one a hook changed, so every subagent call failed while
   `subagent_suffix` or `handoff_tokens` was set. When the payload says
-  `permission_mode: auto`, `pre-agent` leaves the call as it is and routes no model; the
-  suffix and the handoff wait in the session state and the SubagentStart hook adds them to
-  that subagent's context, once, for a subagent of the same type that starts within two
-  minutes. Other modes and Devin keep the prompt rewrite.
+  `permission_mode: auto`, `pre-agent` routes no model and, if the prompt lacks the suffix
+  or a handoff, refuses the call unchanged, naming the lines the prompt must end with; the
+  resent call passes and auto mode reviews what runs. SubagentStart context cannot carry
+  them: a background subagent's reaches the parent. A prompt that already holds a handoff
+  gets no second one. Other modes and Devin keep the prompt rewrite.
 - **The note gate never blocks.** A Stop block left the answer on screen and printed the
   rewrite under it, so a gated answer was read twice; the finding now goes to the next
   user prompt, once.
