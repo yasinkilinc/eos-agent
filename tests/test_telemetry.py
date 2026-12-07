@@ -157,6 +157,87 @@ def test_the_log_is_bounded(tmp_path, monkeypatch):
     assert len(telemetry.load(root)) == 5
 
 
+def _set_max_lines(root: Path, value: str) -> None:
+    config = root / ".eos" / "config.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace(
+            "[telemetry]\nenabled = true",
+            f"[telemetry]\nenabled = true\nmax_lines = {value}",
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_a_project_sets_how_many_lines_the_log_keeps(tmp_path):
+    """The default keeps a habit visible; a busy project that wants days rather
+    than hours says so in [telemetry] max_lines."""
+    root = _project(tmp_path, on=True)
+    _set_max_lines(root, "3")
+    for _ in range(8):
+        telemetry.record(root, "query", chars=10)
+
+    assert len(telemetry.load(root)) == 3
+
+
+def test_a_max_lines_that_is_not_a_positive_integer_keeps_the_default(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(telemetry, "MAX_LINES", 4)
+    for bad in ('"many"', "0", "-2", "true", "2.5"):
+        root = _project(tmp_path / bad.strip('"-.'), on=True)
+        _set_max_lines(root, bad)
+        for _ in range(9):
+            telemetry.record(root, "query", chars=10)
+
+        assert len(telemetry.load(root)) == 4, bad
+
+
+def test_the_log_is_not_rewritten_on_every_record(tmp_path, monkeypatch):
+    """A trim reads the whole file. A project that keeps days of history would
+    pay that on every hook call, so the trim waits until the file has grown 10%
+    past the size the last trim left."""
+    root = _project(tmp_path, on=True)
+    monkeypatch.setattr(telemetry, "MAX_LINES", 50)
+    for _ in range(60):
+        telemetry.record(root, "query", chars=10)
+    target = telemetry.path_for(root)
+    assert len(telemetry.load(root)) <= 55
+
+    telemetry.record(root, "query", chars=10)
+    inode = target.stat().st_ino
+    before = len(telemetry.load(root))
+    telemetry.record(root, "query", chars=10)
+
+    assert target.stat().st_ino == inode, "rewritten for one line under the threshold"
+    assert len(telemetry.load(root)) == before + 1
+
+    for _ in range(20):
+        telemetry.record(root, "query", chars=10)
+        if target.stat().st_ino != inode:
+            break
+    assert target.stat().st_ino != inode, "never trimmed"
+    assert len(telemetry.load(root)) == 50
+
+
+def test_a_missing_or_corrupt_trim_mark_triggers_a_trim(tmp_path, monkeypatch):
+    root = _project(tmp_path, on=True)
+    target = telemetry.path_for(root)
+    mark = target.with_name(target.name + ".trim")
+    for damage in (None, "not a number", "-5", ""):
+        monkeypatch.setattr(telemetry, "MAX_LINES", 10000)
+        for _ in range(40):
+            telemetry.record(root, "query", chars=10)
+        monkeypatch.setattr(telemetry, "MAX_LINES", 20)
+        if damage is None:
+            mark.unlink(missing_ok=True)
+        else:
+            mark.write_text(damage, encoding="utf-8")
+
+        telemetry.record(root, "query", chars=10)
+
+        assert len(telemetry.load(root)) == 20, damage
+
+
 def test_a_session_is_attributed_from_the_environment(tmp_path):
     """Only a handful of commands take --session. A hook that exports
     EOS_SESSION attributes every call the session makes, which is what turns a

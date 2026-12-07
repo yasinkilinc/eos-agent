@@ -825,6 +825,11 @@ enabled = true
 session_env = ["MY_HARNESS_RUN_ID"]
 ```
 
+**How much the log keeps.** `telemetry.jsonl` is trimmed to its last 10000 lines,
+about 1.5 MB. A project that records thousands of calls an hour sees only hours of
+history; it raises the bound with `max_lines = 250000` under `[telemetry]`. A value
+that is not a positive integer leaves the default.
+
 Only variables that *are* a session id belong there. `DEVIN_PERMISSION_MODE`
 was observed set inside a Claude Code session on a machine with Devin's editor
 extension installed: an inherited variable is evidence of what is installed,

@@ -46,7 +46,9 @@ from core.lib.config_io import ConfigIO
 
 FILENAME = "telemetry.jsonl"
 # Enough to see a habit, small enough that nobody has to prune it. At roughly
-# 150 bytes a line this is under 1.5 MB.
+# 150 bytes a line this is under 1.5 MB. A project that records many calls an
+# hour and wants days rather than hours raises it with [telemetry] max_lines in
+# .eos/config.toml.
 MAX_LINES = 10000
 
 
@@ -104,6 +106,20 @@ def enabled(project_root: str | Path) -> bool:
         return bool(ConfigIO.read_toml(config).get("telemetry", {}).get("enabled", False))
     except (OSError, ValueError):
         return False
+
+
+def max_lines(project_root: str | Path) -> int:
+    """How many lines the log keeps: [telemetry] max_lines, else MAX_LINES."""
+    config = Path(project_root).expanduser().resolve() / ".eos" / "config.toml"
+    if not config.is_file():
+        return MAX_LINES
+    try:
+        declared = ConfigIO.read_toml(config).get("telemetry", {}).get("max_lines")
+    except (OSError, ValueError):
+        return MAX_LINES
+    if isinstance(declared, int) and not isinstance(declared, bool) and declared > 0:
+        return declared
+    return MAX_LINES
 
 
 # Set by a command whose answer is not what it printed. `eos context` writes a
@@ -210,7 +226,7 @@ def record(project_root: str | Path, command: str, flags: list[str] | None = Non
         with lock.locked(target, timeout=STAT_LOCK_SECONDS):
             with open(target, "a", encoding="utf-8") as handle:
                 handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-            _trim(target)
+            _trim(target, max_lines(project_root))
     except (OSError, lock.LockTimeout):
         return
 
@@ -221,17 +237,39 @@ def _now() -> str:
     return utc_now()
 
 
-def _trim(target: Path) -> None:
-    """Keep the tail. An unbounded log in every project is a slow leak."""
+# The trim reads the whole file, so it waits until the file has grown by this
+# fraction past the size the last trim left. Between trims the log holds up to
+# that much more than max_lines.
+TRIM_GROWTH = 0.10
+
+
+def _mark_path(target: Path) -> Path:
+    return target.with_name(target.name + ".trim")
+
+
+def _trim_due(target: Path) -> bool:
+    """True unless a readable mark says the file has not grown enough."""
     try:
-        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return
-    if len(lines) <= MAX_LINES:
+        size = target.stat().st_size
+        mark = int(_mark_path(target).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return True
+    return not (0 < mark <= size <= mark * (1 + TRIM_GROWTH))
+
+
+def _trim(target: Path, limit: int) -> None:
+    """Keep the tail. An unbounded log in every project is a slow leak."""
+    if not _trim_due(target):
         return
     from core.lib import atomic
 
-    atomic.write_text(target, "\n".join(lines[-MAX_LINES:]) + "\n")
+    try:
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        if len(lines) > limit:
+            atomic.write_text(target, "\n".join(lines[-limit:]) + "\n")
+        atomic.write_text(_mark_path(target), str(target.stat().st_size))
+    except OSError:
+        return
 
 
 def load(project_root: str | Path) -> list[dict[str, Any]]:

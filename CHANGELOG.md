@@ -2,6 +2,15 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.10.5
+
+- **A project sets how long the telemetry log is.** `[telemetry] max_lines` in
+  `.eos/config.toml` replaces the built-in 10000 lines the log is trimmed to. A project that
+  records thousands of calls an hour kept only hours; a value that is not a positive integer
+  keeps the default. The trim reads the whole file, so it runs only once the file has grown
+  10% past the size the last trim left (kept in `telemetry.jsonl.trim`); between trims the log
+  holds up to 10% more than `max_lines`.
+
 ## What changed in 2.10.4
 
 - **Subagents run in Claude Code's auto mode.** Auto mode reviews a call before the
