@@ -2,6 +2,25 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.10.7
+
+- **`eos cost --requests` shows what Claude Code sends the model.** The transcripts record
+  every request (its system prompt and tool definitions by shape hash, its messages as the
+  parent request's first `keep` messages plus a tail of blobs). The command rebuilds each
+  request, charges every part (a system-prompt heading, the tool definitions, a tool's
+  result, a hook's text, the model's own thinking) its share of the prompt tokens the
+  harness billed, and prints the parts by share and by tokens per call, the tool
+  definitions with the calls that carried them and the times each was used, the cache
+  breaks by cause, and the cold starts. `--compare D` splits the window at D and shows each
+  part's tokens per call before and after: the number that proves a context reduction, since
+  totals move with how many calls ran. A reply the model wrote is charged its exact
+  `output_tokens`; history whose blobs the transcript never wrote is its own part. Only
+  aggregates, tool names, system-prompt headings and the first 60 characters of a hook's
+  output are printed, never a message. The user text Claude Code (SDK) sends with the
+  SessionStart output is split at each harness section it carries: the skill list, the agent
+  and deferred tool lists, the environment, the skills re-attached after a compaction and
+  each hook, so none of them is counted as the hook before it.
+
 ## What changed in 2.10.6
 
 - **CI passes again.** The session tests used a sample session name that the

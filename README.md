@@ -297,6 +297,7 @@ eos ai update . --claude plugin                # drop the per-project copies
 | `eos verify <path> <code> --outcome … --command …` | Record what an adapter ran, and what happened |
 | `eos findings <path> [--failed-only]` | Recorded runs and what they were judged to be |
 | `eos cost <path>` | What EOS has cost this project, per command (off by default) |
+| `eos cost <path> --requests [--since D] [--until D] [--compare D] [--format json] [--transcripts DIR]` | What Claude Code sent the model on each call, rebuilt from its transcripts and charged the prompt tokens billed: parts, system prompt, tool definitions, hook output, cache breaks; `--compare D` shows each part's tokens per call before and after D |
 | `eos graph <path> [--type import\|all] [--output -]` | Export the generated project graph as JSON |
 | `eos index <path>` | Rebuild `.eos/data/eos.db` from notes, the work ledger, brain, graph, and git history |
 | `eos query <path> [sql \| --search "..."] [--limit N]` | Read-only SQL, or full-text search, against `eos.db` |

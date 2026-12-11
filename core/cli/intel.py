@@ -332,7 +332,7 @@ def _cmd_verify_procedure(args: argparse.Namespace) -> int:
 
 
 def cmd_cost(args: argparse.Namespace) -> int:
-    """What EOS has cost this project, per command; with --context, what its sessions re-read."""
+    """What EOS has cost this project, per command; with --context, what its sessions re-read; with --requests, what each call sent the model."""
     from core import telemetry
 
     if getattr(args, "sessions", False):
@@ -340,6 +340,22 @@ def cmd_cost(args: argparse.Namespace) -> int:
 
         data = session_cost.report(args.path, since=args.since or "")
         print(json.dumps(data, indent=2, ensure_ascii=False) if args.format == "json" else session_cost.render(data))
+        return 0
+
+    if getattr(args, "requests", False):
+        from datetime import datetime
+
+        from core import request_cost
+
+        for flag in ("since", "until", "compare"):
+            try:
+                datetime.strptime(getattr(args, flag) or "1970-01-01", "%Y-%m-%d")
+            except ValueError:
+                print(f"--{flag} must be a date, YYYY-MM-DD: {getattr(args, flag)!r}", file=sys.stderr)
+                return 2
+        data = request_cost.report(args.path, transcripts=args.transcripts, since=args.since or "",
+                                   until=args.until or "", compare=args.compare or "")
+        print(json.dumps(data, indent=2, ensure_ascii=False) if args.format == "json" else request_cost.render(data))
         return 0
 
     if getattr(args, "context", False):

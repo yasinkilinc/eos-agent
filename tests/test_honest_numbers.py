@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from core import context_cost, session_cost, telemetry
+from core import context_cost, request_cost, session_cost, telemetry
 from core.lib import honest
 
 REPO = Path(__file__).resolve().parents[1]
@@ -75,6 +75,27 @@ def test_cost_context_is_covered_and_never_zero_for_unmeasured(tmp_path):
     assert report["explained"] is None
     for row in report["sources"]:
         assert row["share"] is None or row["share"] > 0
+
+
+def test_cost_requests_is_covered_with_and_without_a_comparison(tmp_path):
+    folder = tmp_path / "transcripts"
+    folder.mkdir()
+    assert request_cost.report(tmp_path, transcripts=folder)["rebuild"]["chars_per_token"]["median"] is None
+    _covered(request_cost.report(tmp_path, transcripts=folder))
+    stamp = "2026-12-01T10:00:00Z"
+    events = [
+        {"type": "api-request-shape", "shapeHash": "s", "shape": {"system": [{"text": "# A\nx"}], "tools": []}},
+        {"type": "api-request-blob", "hash": "b", "message": {"role": "user", "content": "hi"}},
+        {"type": "api-request", "id": "r1", "timestamp": stamp, "querySource": "sdk", "shapeHash": "s",
+         "keep": 0, "tail": ["b"]},
+        {"type": "assistant", "requestRef": "r1", "message": {"id": "m1", "usage": {"cache_read_input_tokens": 50},
+                                                              "content": [{"type": "text", "text": "ok"}]}},
+    ]
+    (folder / "s.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+    report = request_cost.report(tmp_path, transcripts=folder, compare="2026-12-02")
+    assert report["calls"]["main"] == 1 and report["compare"]["after"]["prompt_tokens_per_call"] is None
+    _covered(report)
+    _covered(request_cost.report(tmp_path, transcripts=folder))
 
 
 def test_cost_context_baseline_row_is_covered(tmp_path):

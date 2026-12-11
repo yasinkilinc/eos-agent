@@ -226,8 +226,15 @@ def main(argv: list[str] | None = None) -> int:
     cost_p.add_argument("--sessions", action="store_true",
                         help="Per session: what EOS delivered against what the model read, joined from "
                              "telemetry, routing-usage and the hooks' session lines")
-    cost_p.add_argument("--since", help="With --context or --sessions: sessions seen on or after this date (YYYY-MM-DD)")
-    cost_p.add_argument("--transcripts", help="With --context: the transcript folder (default: the harness's)")
+    cost_p.add_argument("--requests", action="store_true",
+                        help="What the harness sends the model on each call, rebuilt from the transcripts' "
+                             "request records and charged the prompt tokens billed: parts, system prompt, tool "
+                             "definitions, hook output, cache breaks")
+    cost_p.add_argument("--since", help="With --context, --sessions or --requests: seen on or after this date (YYYY-MM-DD)")
+    cost_p.add_argument("--until", help="With --requests: seen on or before this date (YYYY-MM-DD)")
+    cost_p.add_argument("--compare", help="With --requests: split the window at this date (YYYY-MM-DD) and show "
+                                          "each part's tokens per call before and after")
+    cost_p.add_argument("--transcripts", help="With --context or --requests: the transcript folder (default: the harness's)")
 
     findings_p = sub.add_parser("findings", help="Recorded runs and what they were judged to be")
     add_path(findings_p)
