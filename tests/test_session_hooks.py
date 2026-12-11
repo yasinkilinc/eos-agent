@@ -101,7 +101,7 @@ def test_session_start_registers_and_names(
         ],
         check=True,
     )
-    _display_name(tmp_path, "s1", "nexus-d0")
+    _display_name(tmp_path, "s1", "webapp-d0")
     _run(
         monkeypatch,
         capsys,
@@ -111,7 +111,7 @@ def test_session_start_registers_and_names(
         "claude",
     )
     record = sessions.load("s1")
-    assert (record.name, record.agent, record.host) == ("nexus-d0", "claude", "")
+    assert (record.name, record.agent, record.host) == ("webapp-d0", "claude", "")
     assert (record.project_root, record.cwd) == (str(project), str(project))
     assert record.branch == "PROJ-123" and record.ended_at is None
 
@@ -439,9 +439,9 @@ def test_prompt_adopts_a_display_name_written_after_start(
         cwd="/w",
         project_root=None,
         branch=None,
-        display_name="nexus-d0",
+        display_name="webapp-d0",
     )
-    _display_name(tmp_path, "s1", "nexus-d0")
+    _display_name(tmp_path, "s1", "webapp-d0")
     _run(
         monkeypatch,
         capsys,
@@ -450,7 +450,7 @@ def test_prompt_adopts_a_display_name_written_after_start(
         "--agent",
         "claude",
     )
-    assert sessions.load("s1").name == "nexus-d0-2"
+    assert sessions.load("s1").name == "webapp-d0-2"
 
 
 def test_prompt_keeps_a_name_the_user_chose(
@@ -465,7 +465,7 @@ def test_prompt_keeps_a_name_the_user_chose(
         "claude",
     )
     sessions.set_name("s1", "reviewer")
-    _display_name(tmp_path, "s1", "nexus-d0")
+    _display_name(tmp_path, "s1", "webapp-d0")
     _run(
         monkeypatch,
         capsys,

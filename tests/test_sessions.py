@@ -32,13 +32,13 @@ def _age(session, **delta):
 
 
 def test_register_uses_display_name():
-    assert _register("s1", display_name="nexus-94").name == "nexus-94"
+    assert _register("s1", display_name="webapp-94").name == "webapp-94"
 
 
 def test_duplicate_default_name_gets_suffix():
-    _register("s1", display_name="nexus-94")
-    assert _register("s2", display_name="nexus-94").name == "nexus-94-2"
-    assert _register("s3", display_name="nexus-94").name == "nexus-94-3"
+    _register("s1", display_name="webapp-94")
+    assert _register("s2", display_name="webapp-94").name == "webapp-94-2"
+    assert _register("s3", display_name="webapp-94").name == "webapp-94-3"
 
 
 def test_default_name_without_display_name():
@@ -48,9 +48,9 @@ def test_default_name_without_display_name():
 
 
 def test_register_refresh_keeps_name_and_started_at():
-    first = _register("s1", display_name="nexus-94")
+    first = _register("s1", display_name="webapp-94")
     again = _register("s1", display_name="other", cwd="/elsewhere", branch="dev")
-    assert again.name == "nexus-94"
+    assert again.name == "webapp-94"
     assert again.started_at == first.started_at
     assert (again.cwd, again.branch) == ("/elsewhere", "dev")
 
@@ -121,9 +121,9 @@ def test_set_name_to_own_name_is_fine():
 
 
 def test_resolve_by_name():
-    _register("s1", display_name="nexus-d0")
-    _register("s2", display_name="nexus-94")
-    assert sessions.resolve("nexus-d0", sender="s2").id == "s1"
+    _register("s1", display_name="webapp-d0")
+    _register("s2", display_name="webapp-94")
+    assert sessions.resolve("webapp-d0", sender="s2").id == "s1"
 
 
 def test_resolve_by_work_item():
@@ -232,10 +232,10 @@ def test_claude_display_name_reads_sessions_dir(tmp_path, monkeypatch):
     (folder / "100.json").write_text(json.dumps({"sessionId": "other", "name": "x"}))
     (folder / "101.json").write_text("not json")
     (folder / "102.json").write_text(
-        json.dumps({"sessionId": "s1", "name": "nexus-d0"})
+        json.dumps({"sessionId": "s1", "name": "webapp-d0"})
     )
     monkeypatch.setenv("EOS_CLAUDE_SESSIONS_DIR", str(folder))
-    assert sessions.claude_display_name("s1") == "nexus-d0"
+    assert sessions.claude_display_name("s1") == "webapp-d0"
     assert sessions.claude_display_name("missing") is None
 
 

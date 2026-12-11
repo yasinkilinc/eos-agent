@@ -1,7 +1,7 @@
 """Who is running on this machine right now, and what each is called.
 
 Sessions on one machine cannot see each other. The user knows them by the
-names the harness shows (`nexus-d0`), by the ticket one is working on, or by
+names the harness shows (`webapp-d0`), by the ticket one is working on, or by
 nothing at all, and every question of the form "tell the session doing X"
 ends with the user as the courier. This is the registry that makes X
 resolvable: one record per session, written by the hooks the session already

@@ -2,6 +2,13 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.10.6
+
+- **CI passes again.** The session tests used a sample session name that the
+  private deny list in CI matches, so `check-clean` failed every push since
+  2.10.0 and pytest never ran. The tests and the `core/sessions.py` docstring
+  use `webapp-…` instead. No behaviour change.
+
 ## What changed in 2.10.5
 
 - **A project sets how long the telemetry log is.** `[telemetry] max_lines` in
