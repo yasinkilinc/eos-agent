@@ -1082,12 +1082,59 @@ def _session_start(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
             more = (f"…{len(live) - WORKSPACE_LIVE_LIMIT} more projects have something live: "
                     f"eos brief <project>")
         host.append(_host_lines(root, cfg["start_command"], hook, live[:WORKSPACE_LIVE_LIMIT]))
+        # A resume reloads the conversation, briefs included: measured 2026-12-17,
+        # 92% of the lines 784 resumes' briefs carried were already in it. The
+        # sections this context holds are left out like a prompt brief's; a
+        # compaction or a clear removed the record above, so those get it whole.
+        already = _delivered(hook.session)
+        if first:
+            parts[-1], first_digests = _new_sections(first, already)
+            records = any(parts)
+        else:
+            first_digests = []
+        deduped = [
+            (_new_sections(block, already | set(first_digests)), pointer)
+            for block, pointer in briefs
+        ]
+        briefs = [(block, pointer) for (block, _), pointer in deduped]
+        records = records or any(block.strip() for block, _ in briefs)
     if hook.source == "resume":
         host.append(_resume_line(hook.transcript, cfg))
     # in front of the records only: host lines and RESUME precede it
     text = _fit_start(host, _frame(cfg) if records else "", parts, briefs, more, root)
+    if cfg["brief"]:
+        given = first_digests if parts[-1] and parts[-1] in text else []
+        given += [
+            digest
+            for (block, digests), _ in deduped
+            if block and block in text
+            for digest in digests
+        ]
+        _remember(hook.session, given)
     _mark_shown(root, shown)
     return text
+
+
+def _delivered(session: str) -> set[str]:
+    """The section and line digests this session's context already holds."""
+    if not session:
+        return set()
+    try:
+        return set(_prompted_file(session).read_text(encoding="utf-8").split())
+    except OSError:
+        return set()
+
+
+def _remember(session: str, digests: list[str]) -> None:
+    if not session or not digests:
+        return
+    seen = _prompted_file(session)
+    try:
+        seen.parent.mkdir(parents=True, exist_ok=True)
+        with open(seen, "a", encoding="utf-8") as handle:
+            handle.write("".join(digest + "\n" for digest in digests))
+    except OSError:
+        pass
 
 
 def _fit_start(host: list, frame: str, records: list, briefs: list, more: str, root: Path) -> str:
@@ -1341,13 +1388,64 @@ def _new_sections(text: str, seen: set[str]) -> tuple[str, list[str]]:
         if digest in seen or digest in digests:
             dropped.append(_section_label(section))
             continue
-        kept.append(section)
+        lines, trimmed = _new_lines(section, seen | set(digests))
+        if not trimmed:
+            dropped.append(_section_label(section))
+            continue
+        kept.append(trimmed)
         digests.append(digest)
+        digests.extend(lines)
     if len(kept) == 1:
         return "", []
     if dropped:
         kept.append("As given earlier in this conversation: " + ", ".join(dropped))
     return "\n\n".join(kept), digests
+
+
+# A line shorter than this always stays: a run id or a status word reads only
+# next to its neighbours, and leaving it out saves less than the marker costs.
+LINE_MIN_CHARS = 25
+
+
+def _line_digest(line: str) -> str:
+    return "l:" + hashlib.sha256(line.strip().encode("utf-8")).hexdigest()
+
+
+def _new_lines(section: str, seen: set[str]) -> tuple[list[str], str]:
+    """(digests of the section's lines, the section without the lines `seen`
+    already holds). The first line is the section's header and always stays;
+    a line goes only with every more-indented line under it, so a pitfall never
+    ends up under another wrapper. '' when nothing under the header is new.
+
+    Measured 2026-12-17 on 3,341 prompt briefs: 43% of their lines were already
+    in the same compaction segment, because one changed line made a section new."""
+    lines = section.strip("\n").split("\n")
+    digests = [_line_digest(line) for line in lines if line.strip()]
+    body = lines[1:]
+
+    def indent(line: str) -> int:
+        return len(line) - len(line.lstrip())
+
+    drop = [False] * len(body)
+    for i, line in enumerate(body):
+        if drop[i] or len(line.strip()) < LINE_MIN_CHARS:
+            continue
+        end = i + 1
+        while end < len(body) and indent(body[end]) > indent(line):
+            end += 1
+        if all(_line_digest(under) in seen for under in body[i:end] if under.strip()):
+            drop[i:end] = [True] * (end - i)
+    left_out = sum(1 for i, line in enumerate(body) if drop[i] and line.strip())
+    if not left_out:
+        return digests, section
+    rest = [line for i, line in enumerate(body) if not drop[i]]
+    if not any(line.strip() for line in rest):
+        return digests, ""
+    marker = (
+        " " * indent(body[0])
+        + f"({left_out} line(s) as given earlier in this conversation)"
+    )
+    return digests, "\n".join([lines[0], *rest, marker])
 
 
 _ID = re.compile(r"(?<![\w-])d-[0-9a-f]{8}", re.I)
@@ -1514,11 +1612,7 @@ def _prompt_brief(root: Path, hook: Hook, cfg: dict, agent: str | None, prompt: 
     # whole alias (2.x roadmap C5); without projects.toml this is one block.
     projects = workspace.load_quiet(root)
     named = [project for project, _ in workspace.named_in(projects, prompt)][:WORKSPACE_PROMPT_LIMIT]
-    seen = _prompted_file(hook.session) if hook.session else None
-    try:
-        already = set(seen.read_text(encoding="utf-8").split()) if seen is not None else set()
-    except OSError:
-        already = set()
+    already = _delivered(hook.session)
     blocks: list[str] = []
     digests: list[str] = []
     hosted: list[str] = []  # the host command's block: in front of the frame
@@ -1579,13 +1673,7 @@ def _prompt_brief(root: Path, hook: Hook, cfg: dict, agent: str | None, prompt: 
         offer(_pressure_line(root, hook, cfg), records=False)
     if not blocks and not hosted:
         return ""
-    if seen is not None and digests:
-        try:
-            seen.parent.mkdir(parents=True, exist_ok=True)
-            with open(seen, "a", encoding="utf-8") as handle:
-                handle.write("".join(digest + "\n" for digest in digests))
-        except OSError:
-            pass
+    _remember(hook.session, digests)
     text = "\n\n".join(blocks)
     output = "\n\n".join(part for part in (*hosted, _framed(text, cfg) if framed[0] else text) if part)
     _mark_shown(root, shown)

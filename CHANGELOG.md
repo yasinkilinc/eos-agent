@@ -2,6 +2,23 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.11.1
+
+- **A resumed session is not given the brief it already holds.** A resume reloads the
+  conversation with its briefs, and SessionStart built and sent the whole brief again: on a
+  host, 92% of the lines 784 resumes' briefs carried were already in the same compaction
+  segment. SessionStart now records the sections and lines it delivers in the session's
+  delivered record (the one the prompt brief already used) and leaves out what that record
+  holds, naming each section it left out. A compaction or a clear deletes the record first,
+  so the brief after them arrives whole, as before.
+- **A changed brief section leaves out the lines the context already has.** One new line
+  made a whole section new, so a task brief's wrapper lines and pitfalls came again with
+  every prompt (43% of 3,341 prompt briefs' lines on the same host). A line goes only
+  together with every more-indented line under it, so a pitfall never ends up under another
+  wrapper; the section's first line and any line shorter than 25 characters always stay, and
+  `(N line(s) as given earlier in this conversation)` says how many went. Replayed over that
+  host's 30 days of recorded hooks: resume briefs −64%, prompt briefs −36%, startup and
+  post-compaction briefs unchanged.
 ## What changed in 2.11.0
 
 - **`extensions/docs.py` indexes hand-written Markdown documents.** A project names the

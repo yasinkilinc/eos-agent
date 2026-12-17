@@ -503,7 +503,10 @@ def test_a_compaction_forgets_which_task_briefs_were_delivered(project, monkeypa
     seen.parent.mkdir(parents=True, exist_ok=True)
     seen.write_text("digest\n", encoding="utf-8")
     _hook(monkeypatch, capsys, "session-start", _payload(project, source="compact"))
-    assert not seen.exists()
+    # what the compacted context holds now is only what this start delivered
+    assert not seen.exists() or "digest\n" not in seen.read_text(
+        encoding="utf-8"
+    ).splitlines(keepends=True)
 
 
 def test_brief_off_in_config_silences_the_brief_but_not_the_capture(project, monkeypatch, capsys):
@@ -1170,6 +1173,175 @@ def test_after_a_compaction_the_sections_arrive_again(project, monkeypatch, caps
     again = _hook(monkeypatch, capsys, "user-prompt", _payload(project, prompt="second task words")).out
 
     assert "ROUTE  a" in again
+
+
+WRAPPERS = (
+    "WRAPPERS FOR THIS TASK — use these rather than the raw command\n"
+    "  teams → automation/teams.sh  login|status|teams|channels <team>|messages\n"
+    "    pitfall: teams.sh send --mention puts the person's name at the start\n"
+    "  bitbucket → automation/bb.sh  status|prs|pr|comments|checks <repo>"
+)
+
+
+def test_a_changed_section_leaves_out_the_lines_this_context_already_has(
+    project, monkeypatch, capsys
+):
+    """Measured 2026-12-17 on 3,341 prompt briefs: 43% of their lines were already
+    in the same compaction segment -- a section with one new line came again whole."""
+    head = "EOS brief for this task — proj"
+    jira = "  jira → automation/jira.sh  issue|search|comments|history <KEY>"
+    _briefs(monkeypatch, [f"{head}\n\n{WRAPPERS}", f"{head}\n\n{WRAPPERS}\n{jira}"])
+
+    _hook(
+        monkeypatch,
+        capsys,
+        "user-prompt",
+        _payload(project, prompt="post the summary to teams"),
+    )
+    second = _hook(
+        monkeypatch,
+        capsys,
+        "user-prompt",
+        _payload(project, prompt="now comment on the jira"),
+    ).out
+
+    assert "WRAPPERS FOR THIS TASK" in second and "jira → automation/jira.sh" in second
+    assert "teams.sh" not in second and "bb.sh" not in second
+    assert "(3 line(s) as given earlier in this conversation)" in second
+
+
+def test_a_line_whose_indented_lines_are_new_stays(project, monkeypatch, capsys):
+    """A wrapper line stays when a pitfall under it is new: the pitfall would
+    otherwise read as the previous wrapper's."""
+    head = "EOS brief for this task — proj"
+    pitfall = "    pitfall: teams.sh token 'none' after a VPN change: restart the hub"
+    teams = WRAPPERS.splitlines()[1]
+    _briefs(
+        monkeypatch,
+        [
+            f"{head}\n\n{WRAPPERS}",
+            f"{head}\n\n{WRAPPERS.splitlines()[0]}\n{teams}\n{pitfall}\n{WRAPPERS.splitlines()[3]}",
+        ],
+    )
+
+    _hook(
+        monkeypatch,
+        capsys,
+        "user-prompt",
+        _payload(project, prompt="post the summary to teams"),
+    )
+    second = _hook(
+        monkeypatch,
+        capsys,
+        "user-prompt",
+        _payload(project, prompt="teams again please"),
+    ).out
+
+    assert f"{teams}\n{pitfall}" in second
+    assert "bb.sh" not in second and "(1 line(s) as given earlier" in second
+
+
+def test_a_short_line_is_never_left_out(project, monkeypatch, capsys):
+    head = "EOS brief for this task — proj"
+    _briefs(
+        monkeypatch,
+        [
+            f"{head}\n\nLAST RUNS\n  run a\n  ok",
+            f"{head}\n\nLAST RUNS\n  run a\n  ok\n  run b",
+        ],
+    )
+
+    _hook(
+        monkeypatch, capsys, "user-prompt", _payload(project, prompt="first task words")
+    )
+    second = _hook(
+        monkeypatch,
+        capsys,
+        "user-prompt",
+        _payload(project, prompt="second task words"),
+    ).out
+
+    assert "  run a\n  ok\n  run b" in second and "as given earlier" not in second
+
+
+START = (
+    "EOS brief — proj @ main\n\n"
+    "PARKED (2) — waiting on a condition; resume when it holds\n"
+    "  blocked abc-12-pending  ABC-12 Pending Closure Status Not Returned  [nobody, 1h ago]\n\n"
+    "RUNS OPEN (1) — finish them: eos run finish . <id> --outcome ok|failed|abandoned\n"
+    "  x-abc-34-be  ABC-34 BE validate AutoPay requirement  [a2703d2c, 32 event(s)]"
+)
+
+
+def test_a_resumed_session_is_not_given_the_brief_it_already_has(
+    project, monkeypatch, capsys
+):
+    """Measured 2026-12-17: 92% of the lines a resume's SessionStart brief carried
+    were already in the same compaction segment (784 resumes)."""
+    _briefs(monkeypatch, [START, START])
+
+    first = _hook(
+        monkeypatch, capsys, "session-start", _payload(project, source="startup")
+    ).out
+    resumed = _hook(
+        monkeypatch, capsys, "session-start", _payload(project, source="resume")
+    ).out
+
+    assert "ABC-12" in first and "ABC-34" in first
+    assert "ABC-12" not in resumed and "ABC-34" not in resumed
+
+
+def test_a_resume_gives_the_section_that_changed(project, monkeypatch, capsys):
+    later = (
+        START.replace("RUNS OPEN (1)", "RUNS OPEN (2)")
+        + "\n  x-abc-56-crm  ABC-56 activity user column  [f1, 3 event(s)]"
+    )
+    _briefs(monkeypatch, [START, later])
+
+    _hook(monkeypatch, capsys, "session-start", _payload(project, source="startup"))
+    resumed = _hook(
+        monkeypatch, capsys, "session-start", _payload(project, source="resume")
+    ).out
+
+    assert "RUNS OPEN (2)" in resumed and "ABC-56" in resumed
+    assert "ABC-12" not in resumed and "ABC-34" not in resumed
+    assert "As given earlier in this conversation: PARKED" in resumed
+
+
+def test_after_a_compaction_the_start_brief_arrives_whole(project, monkeypatch, capsys):
+    _briefs(monkeypatch, [START, START])
+
+    _hook(monkeypatch, capsys, "session-start", _payload(project, source="startup"))
+    compacted = _hook(
+        monkeypatch, capsys, "session-start", _payload(project, source="compact")
+    ).out
+
+    assert "ABC-12" in compacted and "ABC-34" in compacted
+
+
+def test_the_first_prompt_leaves_out_what_the_start_brief_gave(
+    project, monkeypatch, capsys
+):
+    run = "LAST RUNS (1 of 3)\n  x-abc-34-be  ABC-34 BE validate AutoPay requirement  [a2703d2c, 32 event(s)]"
+    _briefs(
+        monkeypatch,
+        [
+            START,
+            f"EOS brief for this task — proj\n\nPROCEDURE  start-an-fm-task\n\n{run}",
+        ],
+    )
+
+    _hook(monkeypatch, capsys, "session-start", _payload(project, source="startup"))
+    prompt = _hook(
+        monkeypatch,
+        capsys,
+        "user-prompt",
+        _payload(project, prompt="continue ABC-34"),
+    ).out
+
+    assert "PROCEDURE  start-an-fm-task" in prompt
+    assert "ABC-34 BE validate" not in prompt
+    assert "As given earlier in this conversation: LAST RUNS" in prompt
 
 
 def test_a_message_the_harness_relays_gets_no_brief(project, monkeypatch, capsys):
