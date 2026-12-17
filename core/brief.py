@@ -695,6 +695,14 @@ def _task_sections(root: Path, task: str, stats: dict | None = None) -> tuple[li
         words = notes._words(task)
         pool = [r for r in records if executions._task_overlap(r, words) > 0]
 
+    # What a project's extensions know about the task (core/extensions.py,
+    # `brief_lines`): high, because a document written for the task's ticket
+    # is read before anything else about it.
+    extension_sections = _extension_sections(root, task)
+    if extension_sections:
+        found = True
+        sections.extend(extension_sections)
+
     # The wrappers a task's words point at, before its first raw command
     # (ADR-026). Declared words only, so a prompt that names no system gets
     # nothing -- this is unrequested context and owes the same bar as notes.
@@ -921,6 +929,30 @@ def _with_task(root: Path, task: str, *, session, agent, budget: int, task_only:
     decide("injected", "injected", (s[0].split("  ")[0].strip() for s in sections if s and s[0]),
            stats.get("best_score", 0.0), len(text))
     return text
+
+
+def _extension_sections(root: Path, task: str) -> list[list[str]]:
+    """One section per configured extension that has something for the task.
+
+    A config that does not load or a hook that raises costs only that: the
+    brief is unrequested context and never fails a prompt.
+    """
+    from core import extensions
+
+    try:
+        loaded = extensions.load_all(root)
+    except Exception:  # noqa: BLE001 - `eos index` reports a broken extension config
+        return []
+    keys = ticket_keys(root, task)
+    sections = []
+    for extension in loaded:
+        try:
+            lines = extension.brief_lines(root, task, keys)
+        except Exception:  # noqa: BLE001 - one extension's bug costs its own section
+            continue
+        if lines:
+            sections.append([str(line) for line in lines])
+    return sections
 
 
 def _catalogue_state(root: Path, task: str) -> list[tuple]:

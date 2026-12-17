@@ -2,6 +2,22 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.11.0
+
+- **`extensions/docs.py` indexes hand-written Markdown documents.** A project names the
+  folders in `[docs] roots`; every `*.md` below them is indexed with its title, `status`
+  and the tickets its `jira` front matter names (a flow list, a scalar or a block list,
+  read with `[index] ticket_pattern`), and its body goes into full-text search. An added,
+  edited or removed document makes the index stale. `eos ask . docs-for <KEY>` lists the
+  documents of a ticket, deprecated last. The files stay the only copy: nothing is written
+  to the notes. Opt-in: a project that does not list the extension is unchanged.
+- **Extensions can add a section to `eos brief`.** A new optional hook,
+  `brief_lines(root, task, keys)`, returns a section for the task; a hook that raises, or
+  an extension config that does not load, costs only that section. The docs extension uses
+  it to list the documents written for the task's ticket (at most 8, then a
+  `…N more: eos ask . docs-for <KEY>` line), read from the files so the brief is current
+  without an index rebuild. Measured on 154 documents: 12 ms per brief.
+
 ## What changed in 2.10.7
 
 - **`eos cost --requests` shows what Claude Code sends the model.** The transcripts record

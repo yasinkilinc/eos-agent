@@ -507,7 +507,22 @@ extensions = ["tools/eos-ext/flows.py"]
 A module may define `SCHEMA` (its tables), `COUNTS` (numbers `eos index`
 prints), `QUESTIONS` (named answers, runnable as `eos ask`),
 `sources(root, notes_dir)` (what it reads, hashed for staleness) and
-`load(build)` (the rows). The contract is documented in `core/extensions.py`.
+`load(build)` (the rows) and `brief_lines(root, task, keys)` (a section for
+`eos brief`). The contract is documented in `core/extensions.py`.
+
+`extensions/docs.py` indexes Markdown documents a team writes by hand
+(requirements, design records, rules). Name their folders, and every `*.md`
+below them becomes searchable with its title, `status` and the tickets its
+`jira` front matter names; `eos brief` lists the documents of the task's
+ticket, read from the files, so an edited document shows at once:
+
+```toml
+[index]
+extensions = ["<eos>/extensions/docs.py"]
+
+[docs]
+roots = ["requirements/*", "design"]
+```
 
 `QUESTIONS` is what turns a table into an answer. The useful questions about a
 project-shaped artifact are usually joins between the extension's own rows and

@@ -260,3 +260,37 @@ QUESTIONS = {"broken": {"help": "no sql here"}}
 
     with pytest.raises(extensions.ExtensionError, match="broken"):
         inspector.questions(root)
+
+
+def test_an_extension_adds_a_brief_section(tmp_path):
+    from core import brief
+
+    root = _project(tmp_path, extension_body=EXTENSION + """
+def brief_lines(root, task, keys):
+    return ["WIDGETS (2)", "  hinge", "  spring"] if "widget" in task else []
+""")
+
+    assert "WIDGETS (2)\n  hinge\n  spring" in brief.build(root, task="fix the widget")
+    assert "WIDGETS" not in brief.build(root, task="fix the door")
+
+
+def test_an_extension_whose_brief_hook_raises_costs_only_its_section(tmp_path):
+    from core import brief
+
+    root = _project(tmp_path, extension_body=EXTENSION + """
+def brief_lines(root, task, keys):
+    raise RuntimeError("half-written")
+""")
+
+    text = brief.build(root, task="fix the widget")
+
+    assert "EOS brief for this task" in text
+    assert "half-written" not in text
+
+
+def test_a_broken_extension_config_costs_the_brief_nothing(tmp_path):
+    from core import brief
+
+    root = _project(tmp_path, declared="ext/missing.py")
+
+    assert "EOS brief for this task" in brief.build(root, task="fix the widget")

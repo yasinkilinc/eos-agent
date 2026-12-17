@@ -51,6 +51,12 @@ Paths are resolved against the project root. A module may define any of:
             build.issue(source, ref, problem)  record a skipped input
             build.search(source, ref, title, body)  add to full-text search
 
+    brief_lines(root, task, keys) -> list[str]
+        A section for `eos brief`, first line its header; `[]` for none.
+        `keys` are the ticket keys in the task by the project's pattern. The
+        brief runs on every prompt, so this reads what it needs directly and
+        never rebuilds the index; a hook that raises costs only its section.
+
 An extension is the project's own code and is trusted the way a git hook is:
 it is imported and called inside the indexing process. Consequently a path
 that is configured but missing, or a config value of the wrong shape, is a
@@ -63,6 +69,7 @@ Which extensions ran, and at which content digest, is written to the `meta`
 table as `extensions`, so a row's provenance can be traced back to the code
 that produced it.
 """
+
 from __future__ import annotations
 
 import dataclasses
@@ -120,6 +127,12 @@ class Extension:
         hook = getattr(self.module, "load", None)
         if hook is not None:
             hook(build)
+
+    def brief_lines(self, root: Path, task: str, keys: list[str]) -> list[str]:
+        hook = getattr(self.module, "brief_lines", None)
+        if hook is None:
+            return []
+        return list(hook(root, task, keys) or [])
 
 
 def configured(root: Path) -> list[Path]:
