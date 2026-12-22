@@ -1294,7 +1294,7 @@ def test_a_resumed_session_is_not_given_the_brief_it_already_has(
 def test_a_resume_gives_the_section_that_changed(project, monkeypatch, capsys):
     later = (
         START.replace("RUNS OPEN (1)", "RUNS OPEN (2)")
-        + "\n  x-abc-56-crm  ABC-56 activity user column  [f1, 3 event(s)]"
+        + "\n  x-abc-56-activity  ABC-56 activity user column  [f1, 3 event(s)]"
     )
     _briefs(monkeypatch, [START, later])
 
@@ -1327,7 +1327,7 @@ def test_the_first_prompt_leaves_out_what_the_start_brief_gave(
         monkeypatch,
         [
             START,
-            f"EOS brief for this task — proj\n\nPROCEDURE  start-an-fm-task\n\n{run}",
+            f"EOS brief for this task — proj\n\nPROCEDURE  start-a-ticket\n\n{run}",
         ],
     )
 
@@ -1339,7 +1339,7 @@ def test_the_first_prompt_leaves_out_what_the_start_brief_gave(
         _payload(project, prompt="continue ABC-34"),
     ).out
 
-    assert "PROCEDURE  start-an-fm-task" in prompt
+    assert "PROCEDURE  start-a-ticket" in prompt
     assert "ABC-34 BE validate" not in prompt
     assert "As given earlier in this conversation: LAST RUNS" in prompt
 

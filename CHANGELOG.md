@@ -2,6 +2,20 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.11.2
+
+- **A commit no longer undoes the check that passed before it.** Git reports a file when it
+  is committed, so a run that edited, checked and then committed was labelled `claimed`: on
+  a host, 113 of its 117 claimed runs waited on one scope, 18 of them after its check had
+  passed. A file last written before its scope's last passing check began is now recorded as
+  such and leaves the run verified; one written during or after the check, deleted, or
+  backdated does not.
+- **A check that passes before any change is known leaves its event.** A file a program
+  wrote is seen only at the commit, so the check run before it recorded nothing (70 of the
+  same 113 runs held only such changes). Scopes without a placeholder now record every pass.
+- **CI passes again.** Three sample names in the 2.11.1 hook tests matched the private deny
+  list, so `check-clean` stopped CI before pytest ran. They are neutral now.
+
 ## What changed in 2.11.1
 
 - **A resumed session is not given the brief it already holds.** A resume reloads the

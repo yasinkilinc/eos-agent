@@ -98,3 +98,10 @@ claimed -- seven scenario runs never ran the state check their procedure
 names as proof, one config delivery never opened its pull request. The label
 says the checks ran and exited 0, not that their output showed the expected
 result; procedure counters are unchanged (M2 is still a decision).
+- **A commit is not a change to what was checked (2.11.2).** Git reports a file at the
+  commit, after the check. Its `changed` event says "written before its last check" when
+  the file's mtime and ctime are both older than the start of its scope's last passing
+  check, and the outcome reads that change as coming before the pass. The start is the end
+  minus the call's duration; without a duration, or without the file, it is an ordinary
+  change. A pass is recorded for a scope without a placeholder even when nothing waits on
+  it. A run that holds no pass of its own is still claimed.

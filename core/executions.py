@@ -423,6 +423,15 @@ def is_memory_write(entry: Event) -> bool:
     return entry.kind == "changed" and entry.tool == MEMORY_TOOL and entry.source == "cli"
 
 
+# The body of a `changed` event for a file git reported (a commit, most often)
+# that was last written before its scope's last passing check began.
+CHECKED = "written before its last check"
+
+
+def _was_checked(entry: Event) -> bool:
+    return entry.kind == "changed" and entry.source == "hook" and entry.body == CHECKED
+
+
 def recorded(ledger: Path, tool_use_id: str) -> bool:
     """Whether an event for this harness call id is already in the ledger's tail."""
     try:
@@ -446,7 +455,10 @@ def outcome_source(project_root: str | Path, record: Record | None) -> tuple[str
     if not scopes:
         return _success_source(project_root, record)
     events = []
-    for entry in record.events:
+    # A file the check had already seen is a change the run made before it: the
+    # commit that reports it comes later, and undoes nothing. Put first rather than
+    # left out, so a run that holds no pass of its own is still claimed.
+    for entry in sorted(record.events, key=lambda e: not _was_checked(e)):
         if is_memory_write(entry):
             continue
         if entry.kind == "changed" and entry.ref:

@@ -136,6 +136,11 @@ def _names(scope: Scope) -> list[str]:
     return sorted({name for pattern in scope.paths for name in _PLACEHOLDER.findall(pattern)})
 
 
+def plain(scopes: list[Scope]) -> list[str]:
+    """The scopes without a placeholder: each is one instance, named before any file changes."""
+    return [scope.name for scope in scopes if not _names(scope)]
+
+
 def _key(scope: Scope, values: dict) -> str:
     """`scope`, `scope:value` when the scope has one placeholder name, else
     `scope:name=value,…` -- a value always travels with its name."""

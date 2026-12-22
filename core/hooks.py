@@ -869,12 +869,15 @@ def _record_passes(root: Path, hook: Hook, run, command: str) -> str:
         if not scopes:
             return ""
         waiting = [key for key, _ in verify.dirty(scopes, root, _verify_events(hook.session))]
-        passed = verify.cleared(scopes, command, waiting)
+        # A scope nothing waits on is recorded too: a file a program wrote is known
+        # only once git reports it, and the check may have run before that.
+        passed = verify.cleared(scopes, command, list(dict.fromkeys([*waiting, *verify.plain(scopes)])))
         uncounted = verify.attempted(scopes, command, waiting)
     except Exception:  # noqa: BLE001 - a check never fails the session
         return ""
+    began = {} if hook.duration_ms is None else {"began": time.time() - hook.duration_ms / 1000}
     for key in passed:
-        _note_state(hook.session, passed=key)
+        _note_state(hook.session, passed=key, **began)
         if run is not None:
             # Its own id: the call's id already names the `ran` event, and the
             # ledger's dedup would drop a second event carrying it.
@@ -1733,6 +1736,33 @@ def _git_head(root: Path) -> str | None:
     return result.stdout.strip() or None
 
 
+def _git_reported(root: Path, hook: Hook, run, status: str, refs: list[str]) -> None:
+    """One `changed` event per file a git command reported. Git reports a file when
+    it is committed, not when it is written: one written before its scope's last
+    passing check began was there for that check, and its event says so
+    (`executions.CHECKED`). The inode's change time counts with the mtime, which
+    `cp -p` or `touch` can set back; a missing file, or a check of unknown length,
+    is an ordinary change."""
+    from core import executions, verify
+
+    began: dict[str, float | None] = {}
+    for line in _state(hook.session):
+        if isinstance(line.get("passed"), str):
+            began[line["passed"]] = line.get("began")
+    scopes = verify.load(root) if began else []
+    for ref in refs:
+        check = began.get(verify.instance(scopes, root, ref)) if scopes else None
+        body = None
+        if check is not None:
+            try:
+                info = os.stat(root / ref)
+                body = executions.CHECKED if max(info.st_mtime, info.st_ctime) < check else None
+            except OSError:
+                pass
+        _record(root, hook, run, kind="changed", tool="bash", ref=ref, body=body, status=status,
+                ms=hook.duration_ms)
+
+
 def _bash_changed(root: Path, hook: Hook, run, status: str) -> set[str]:
     """A git command that moves HEAD (checkout, merge, pull, subtree,
     cherry-pick, reset, rebase, stash pop...) commits or checks out files with
@@ -1783,9 +1813,7 @@ def _bash_changed(root: Path, hook: Hook, run, status: str) -> set[str]:
     # repeated call for the same head-to-head transition a no-op above, the
     # same protection ADR-026's own double-registration hazard needs.
     recorded = files[:BASH_CHANGED_LIMIT]
-    for ref in recorded:
-        _record(root, hook, run, kind="changed", tool="bash", ref=ref, status=status,
-                ms=hook.duration_ms)
+    _git_reported(root, hook, run, status, recorded)
     return set(recorded)
 
 
@@ -1862,15 +1890,8 @@ def _bash_worktree_changed(root: Path, hook: Hook, run, status: str, exclude: se
     if after is None:
         return
     changed = sorted((set(before) | set(after)) - {p for p in set(before) & set(after) if before[p] == after[p]})
-    remaining = BASH_CHANGED_LIMIT - len(exclude)
-    count = 0
-    for path in changed:
-        if path in exclude:
-            continue
-        if count >= remaining:
-            break
-        _record(root, hook, run, kind="changed", tool="bash", ref=path, status=status, ms=hook.duration_ms)
-        count += 1
+    remaining = max(0, BASH_CHANGED_LIMIT - len(exclude))
+    _git_reported(root, hook, run, status, [path for path in changed if path not in exclude][:remaining])
 
 
 def _post_tool(root: Path, hook: Hook, cfg: dict, agent: str | None, failed: bool = False) -> str:
