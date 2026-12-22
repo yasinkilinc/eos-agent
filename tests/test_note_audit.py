@@ -331,3 +331,16 @@ def test_audit_warns_on_an_undated_present_tense_count_and_keeps_exit_zero(tmp_p
     assert "undated-deals" in joined and "undated-prs" in joined and "undated-remain" in joined
     for quiet in ("dated'", "dated-same-sentence", "version", "other-kind"):
         assert quiet not in joined.replace("undated-", "")
+
+
+def test_a_count_dated_by_its_title_or_section_and_an_id_are_quiet():
+    """Measured: 22 of 46 warned notes carried the date in the title, others
+    under a `## <date>` section, and some "counts" were row ids."""
+    from core import notes
+
+    count = "The queue has 13 rows."
+    assert notes.undated_count("finding", count, title="Queue state") == count
+    assert notes.undated_count("finding", count, title="Queue on 2026-10-12: rows") is None
+    assert notes.undated_count("finding", f"Before.\n\n## 2026-10-12\n\n{count}", title="Queue") is None
+    assert notes.undated_count("finding", f"## 2026-10-12\n\nx\n\n## Later\n\n{count}", title="Queue") == count
+    assert notes.undated_count("finding", "The offer has 41000009 only.", title="Offer") is None

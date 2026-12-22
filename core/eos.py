@@ -383,6 +383,12 @@ def main(argv: list[str] | None = None) -> int:
     note_move_p.add_argument("--apply", action="store_true", help="Move them (byte for byte, recorded in "
                                                                   "generated/moved.tsv)")
 
+    note_cites_p = note_sub.add_parser(
+        "record-cites", help="Record the lines each older note cites, from the file version it was written "
+                             "against; lists them unless --apply")
+    add_path(note_cites_p)
+    note_cites_p.add_argument("--apply", action="store_true", help="Write them into the notes' front matter")
+
     note_eval_p = note_sub.add_parser(
         "eval", help="Score note search against a golden file of question/answer pairs")
     add_path(note_eval_p)

@@ -97,6 +97,7 @@ def stale_handwritten(project_root: Path, edited: dict[str, list[str]]) -> list[
     `amend_note` validates every scope entry and each mix has its own remedy
     (`amend_flags`)."""
     from core import notes
+    from core.notes import cites
 
     try:
         found, digests = [], {}
@@ -112,9 +113,10 @@ def stale_handwritten(project_root: Path, edited: dict[str, list[str]]) -> list[
                 parsed = notes.parse_note(note_path)
                 title, kind = parsed.title, parsed.kind
                 stored_by_scope = dict(zip(parsed.scope, parsed.scope_hashes))
+                held = {entry for entry in edited if cites.unchanged(parsed, entry, edited[entry])}
             except Exception:  # noqa: BLE001 - still stale; nothing to exempt it with
-                title, kind, stored_by_scope = item["note"], "", {}
-            matched = next((issue for issue in issues if issue.get("scope") in edited
+                title, kind, stored_by_scope, held = item["note"], "", {}, set()
+            matched = next((issue for issue in issues if issue.get("scope") in edited and issue["scope"] not in held
                             and not _edited_copy_matches(stored_by_scope.get(issue["scope"]),
                                                          edited[issue["scope"]], digests)), None)
             if matched is None:

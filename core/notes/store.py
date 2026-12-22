@@ -403,6 +403,10 @@ class Note:
     review_by: str | None = None
     # One line (<= 160 chars) a list or digest shows after the title (`--summary`).
     summary: str | None = None
+    # Per scope entry, hashes of the lines the note cites there (`core.notes.cites`);
+    # None where it cites nothing, empty when it cites nothing anywhere or was
+    # written before 2.12.0.
+    scope_cites: list[str | None] = dataclasses.field(default_factory=list)
 
 
 def _names(value) -> tuple[str, ...]:
@@ -437,7 +441,7 @@ def parse_note(path: Path) -> Note:
             if line.startswith("  - "):
                 if pending_list is not None:
                     item = line[4:].strip()
-                    if pending_list == "scope_hashes" and item == "null":
+                    if pending_list in ("scope_hashes", "scope_cites") and item == "null":
                         meta[pending_list].append(None)
                     else:
                         meta[pending_list].append(_unscalar(line[4:]))
@@ -463,6 +467,7 @@ def parse_note(path: Path) -> Note:
         scope=list(meta.get("scope") or []),
         # A list; a hand-edited `scope_hashes: null` scalar is none recorded, not ['n','u','l','l'].
         scope_hashes=list(meta["scope_hashes"]) if isinstance(meta.get("scope_hashes"), list) else [],
+        scope_cites=list(meta["scope_cites"]) if isinstance(meta.get("scope_cites"), list) else [],
         body=body.strip(),
         session=meta.get("session") or None,
         procedure=meta.get("procedure") or None,
@@ -603,10 +608,12 @@ def shared_notes(project_root: str | Path) -> list[Note]:
     for note in home_notes:
         if name not in note.projects:
             continue
-        mine = [(entry[len(prefix):], note.scope_hashes[i] if i < len(note.scope_hashes) else None)
+        mine = [(entry[len(prefix):], note.scope_hashes[i] if i < len(note.scope_hashes) else None,
+                 note.scope_cites[i] if i < len(note.scope_cites) else None)
                 for i, entry in enumerate(note.scope) if entry.startswith(prefix)]
-        views.append(dataclasses.replace(note, scope=[entry for entry, _ in mine],
-                                         scope_hashes=[digest for _, digest in mine]))
+        views.append(dataclasses.replace(note, scope=[entry for entry, _, _ in mine],
+                                         scope_hashes=[digest for _, digest, _ in mine],
+                                         scope_cites=[cite for _, _, cite in mine]))
     return views
 
 
@@ -650,10 +657,13 @@ def unhashed_notes(project_root: str | Path) -> list[dict]:
 
 def scope_drift(project_root: str | Path, note: Note) -> list[dict]:
     """`{"scope", "reason"}` for each of the note's scope files that was removed
-    or changed since the note recorded its hash, resolved against the project
-    reading it (a `shared_notes` view is already re-rooted there). How the file
-    changed is not asked: an edit, a pull, a rebase and a teammate's commit all
-    leave the same hash behind."""
+    or changed since the note recorded its hash -- on a line the note cites, when
+    it cites any (`core.notes.cites`) -- resolved against the project reading it
+    (a `shared_notes` view is already re-rooted there). How the file changed is
+    not asked: an edit, a pull, a rebase and a teammate's commit all leave the
+    same hash behind."""
+    from core.notes import cites
+
     project = Path(project_root).expanduser().resolve()
     issues = []
     for scope_entry, stored_hash in zip(note.scope, note.scope_hashes):
@@ -663,7 +673,7 @@ def scope_drift(project_root: str | Path, note: Note) -> list[dict]:
         resolved = anchor[1] if anchor else None
         if resolved is None or not resolved.exists():
             issues.append({"scope": scope_entry, "reason": "removed"})
-        elif _hash_file(resolved) != stored_hash:
+        elif _hash_file(resolved) != stored_hash and not cites.unchanged(note, scope_entry, [resolved]):
             issues.append({"scope": scope_entry, "reason": "changed"})
     return issues
 

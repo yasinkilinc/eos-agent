@@ -6,6 +6,7 @@ import math
 import json
 from pathlib import Path
 
+from core.notes import cites
 from core.notes.store import (
     PROVENANCES, Note, _front_matter, _hash_file, _one_note, _resolve_scope_entry, _slug, expired,
     generated_dir, load_generated, load_notes, notes_dir, parse_note, superseded,
@@ -262,6 +263,8 @@ def add_note(
     scope_hashes = (
         [_hash_file(_resolve_scope_entry(project, entry)) for entry in scope] if scope else None
     )
+    scope_cites = cites.for_scope(
+        title, content, [(entry, _resolve_scope_entry(project, entry)) for entry in scope or []])
 
     document = _front_matter(
         {
@@ -272,6 +275,7 @@ def add_note(
             "tags": tags,
             "scope": scope,
             "scope_hashes": scope_hashes,
+            "scope_cites": scope_cites,
             "session": session,
             **(_procedure_front(procedure or _slug(title), 0, 0, None, None)
                if kind == "procedure" else {"procedure": procedure}),
@@ -762,6 +766,7 @@ def amend_note(
         # the docstring above says a metadata-only amend does not touch.
         effective_scope = note.scope
         scope_hashes = note.scope_hashes
+        scope_cites = note.scope_cites
     else:
         effective_scope = scope if scope is not None else note.scope
         # A --body or --reaffirm in the same call is the human record that buys
@@ -791,6 +796,8 @@ def amend_note(
                         "or --path names the wrong project root."
                     )
                 scope_hashes.append(new_hash)
+        scope_cites = cites.for_scope(
+            note.title, content, [(entry, _resolve_scope_entry(project, entry)) for entry in effective_scope or []])
 
         # stale_notes skips a null hash, so a note left with no non-null hash can
         # never be flagged again. Reaching that state through `--scope` -- naming
@@ -884,6 +891,7 @@ def amend_note(
             "tags": note.tags,
             "scope": effective_scope,
             "scope_hashes": scope_hashes,
+            "scope_cites": scope_cites,
             "session": session if session is not None else note.session,
             # A revised step list must not reset a procedure's history to zero.
             **(_procedure_front(note.procedure or _slug(note.title), note.runs_ok or 0,

@@ -103,10 +103,10 @@ def _report_ledger(root: Path) -> None:
         for item in contested:
             print(f"  - {item.id}: {item.title} ({' and '.join(item.holder_labels)})")
     if stale:
-        print(f"Warning: {len(stale)} claim(s) with no event for over "
-              f"{work.STALE_AFTER_HOURS}h -- the session holding them may be gone:")
+        print(f"Warning: {len(stale)} stale work item(s):")
         for item in stale[:5]:
-            print(f"  - {item.id}: {item.title} ({' and '.join(item.holder_labels) or 'unclaimed'})")
+            print(f"  - {item.id}: {item.title} ({' and '.join(item.holder_labels) or 'unclaimed'}): "
+                  f"{item.stale_reason(now)}")
         if len(stale) > 5:
             print(f"  - ...and {len(stale) - 5} more; `eos work list {root}` lists them")
 
@@ -206,8 +206,7 @@ def _work_line(item, now) -> list[str]:
         # ordinary.
         lines.append(f"    contested: claimed by {' and '.join(item.holder_labels)}")
     if item.is_stale(now):
-        lines.append(f"    stale: no event for over {work.STALE_AFTER_HOURS}h "
-                     "-- the session holding it may be gone")
+        lines.append(f"    stale: {item.stale_reason(now)}")
     if item.status == work.BLOCKED and item.reason:
         lines.append(f"    blocked on: {item.reason}")
     elif item.last:

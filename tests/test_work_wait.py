@@ -184,3 +184,61 @@ def test_wait_on_a_non_block_event_is_refused_by_the_api(root):
     with pytest.raises(ValueError):
         work.append(root, "log", item, body="x", until="user")
     assert work.parked(root) == []
+
+
+# --- A parked item waits; it is neither forgotten nor fought over ---------------
+
+
+def _parked(root, body="VPN is down", until="time:2026-10-30T05:20:00Z"):
+    entry = work.open_item(root, "Top-up retry", session="s1", agent="claude", claim=True)
+    work.append(root, work.EVENT_BLOCK, entry.id, session="s1", agent="claude", body=body,
+                until=until, resume="go on")
+    return entry
+
+
+def _in(**span):
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(**span)
+
+
+def test_claiming_a_parked_item_takes_it_over(root):
+    """Measured on a real ledger: 4 of 4 contested items were a parked item
+    picked up by the session that resumed it."""
+    entry = _parked(root)
+    work.append(root, work.EVENT_CLAIM, entry.id, session="s2", agent="resume-runner")
+    item = work.items(root)[0]
+    assert item.contested is False and item.holder_labels == ["resume-runner/s2"]
+    assert work.statistics(root)["contested"] == 0
+
+
+def test_a_claim_on_a_block_with_no_wait_is_still_a_collision(root):
+    entry = work.open_item(root, "Top-up retry", session="s1", claim=True)
+    work.append(root, work.EVENT_BLOCK, entry.id, session="s1", body="stuck on a test")
+    work.append(root, work.EVENT_CLAIM, entry.id, session="s2")
+    assert work.items(root)[0].contested is True
+
+
+def test_the_parking_session_claiming_after_the_handover_is_a_collision(root):
+    entry = _parked(root)
+    work.append(root, work.EVENT_CLAIM, entry.id, session="s2")
+    work.append(root, work.EVENT_CLAIM, entry.id, session="s1")
+    assert work.items(root)[0].contested is True
+    assert work.statistics(root)["contested"] == 1
+
+
+def test_a_parked_item_is_not_stale_after_a_day_but_is_after_two_weeks(root):
+    _parked(root)
+    item = work.items(root)[0]
+    assert item.is_stale(_in(hours=work.STALE_AFTER_HOURS + 1)) is False
+    late = _in(days=work.PARKED_STALE_DAYS, hours=1)
+    assert item.is_stale(late) is True
+    assert "check whether the wait is over" in item.stale_reason(late)
+    assert "the session holding it may be gone" not in item.stale_reason(late)
+
+
+def test_a_block_with_no_wait_goes_stale_after_a_day(root):
+    entry = work.open_item(root, "Top-up retry", session="s1", claim=True)
+    work.append(root, work.EVENT_BLOCK, entry.id, session="s1", body="stuck on a test")
+    item = work.items(root)[0]
+    late = _in(hours=work.STALE_AFTER_HOURS + 1)
+    assert item.is_stale(late) is True and "the session holding it may be gone" in item.stale_reason(late)

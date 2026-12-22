@@ -191,8 +191,7 @@ def cmd_work_list(args: argparse.Namespace) -> int:
     else:
         stale = [item for item in found if item.is_stale(now)]
         print(f"\n{len(found)} item(s) in flight"
-              + (f", {len(stale)} stale (no event for over {work.STALE_AFTER_HOURS}h)"
-                 if stale else "") + ".")
+              + (f", {len(stale)} stale" if stale else "") + ".")
     print(work.sync_sentence(work.sync_state(args.path)))
     return 0
 

@@ -43,8 +43,8 @@ Code intelligence:
 Operational memory:
 
 - Notes (`eos note`) carry kind, provenance (human, agent or generated),
-  scope and supersedes links. A note whose scoped file changed is marked
-  stale until someone re-checks it; `eos note audit` lists them.
+  scope and supersedes links. A note is marked stale when a line it cites in
+  a scoped file changed or went, until someone re-checks it; `eos note audit` lists them.
 - Runs (`eos run start|finish`) bracket a task; hooks and wrappers append
   what the session did. `eos brief` shows what is in flight, the procedure
   for the task, its last runs and the last lesson.
@@ -592,10 +592,18 @@ eos note move-generated /path/to/project [--apply]
 eos note skip /path/to/project --reason "..." --session <id>
 eos note amend <note-file> /path/to/project [--body "..." | --reaffirm "..." | --append "..." | --expire "<why>"] [--supersedes <file>[,<file>]] [--scope a,b]
 eos note audit /path/to/project
+eos note record-cites /path/to/project [--apply]
 ```
 
 `skip` records that a session had nothing durable to write down, so a
 Stop-hook gate stops asking; it never writes a note.
+
+A note goes stale on the lines it cites, not on every edit of the file: writing
+it records a short hash of each line in the scoped file that holds a name the
+note uses (a `backticked` word, a `--flag`, a code-like name), and it stays
+current while those lines are still there. A note that cites nothing in the
+file is stale on any change of it. `record-cites` adds these to notes written
+before 2.12.0 (a dry run without `--apply`).
 
 `amend` is the only way a note that has gone stale comes back into agreement
 with the code: it rewrites the note and re-hashes its `--scope`. Use `--body`
@@ -749,7 +757,9 @@ would be EOS deciding which of two agents is wasting its time.
 
 **A claim nobody has touched for a day is marked stale**, not closed. A
 session that went away and a session still thinking look identical from here;
-naming it is the whole intervention.
+naming it is the whole intervention. An item parked with `--until` is quiet on
+purpose: it is stale after 14 days, and the session that claims it takes it over
+instead of being reported beside the one that parked it.
 
 **It says how far behind it might be.** This reaches another machine the way
 notes do — through the knowledge directory, through git — so every listing

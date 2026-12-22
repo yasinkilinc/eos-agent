@@ -77,6 +77,10 @@ LIVE = (ACTIVE, BLOCKED, OPEN)
 # saying so and a session still thinking look identical from here, and only
 # one of them is safe to take work from. Naming it is the whole intervention.
 STALE_AFTER_HOURS = 24
+# A parked item (blocked, with a recorded wait) gets no events while it waits,
+# so a day of silence says nothing about it. Two weeks of it does: a wait
+# nobody has looked at that long may be over already.
+PARKED_STALE_DAYS = 14
 
 # The agent a runner of parked items writes under: a session it starts is not the user.
 RESUME_AGENT = "resume-runner"
@@ -143,11 +147,23 @@ class Item:
     def holder_labels(self) -> list:
         return [who(holder.get("session"), holder.get("agent")) for holder in self.holders]
 
+    @property
+    def parked(self) -> bool:
+        return self.status == BLOCKED and bool(self.until)
+
     def is_stale(self, now: datetime.datetime | None = None) -> bool:
+        return bool(self.stale_reason(now))
+
+    def stale_reason(self, now: datetime.datetime | None = None) -> str:
+        """Why the item is stale, in the words every surface prints; '' when it is not."""
         if self.status not in (ACTIVE, BLOCKED):
-            return False
+            return ""
         age = _age_hours(self.updated_at, now)
-        return age is not None and age >= STALE_AFTER_HOURS
+        if age is None or age < (PARKED_STALE_DAYS * 24 if self.parked else STALE_AFTER_HOURS):
+            return ""
+        if self.parked:
+            return f"parked for over {PARKED_STALE_DAYS} days -- check whether the wait is over"
+        return f"no event for over {STALE_AFTER_HOURS}h -- the session holding it may be gone"
 
     def to_dict(self) -> dict:
         data = dataclasses.asdict(self)
@@ -390,6 +406,9 @@ def fold(events: list[Event]) -> list[Item]:
             item.last_by = who(entry.session, entry.agent)
 
         if entry.event == EVENT_CLAIM:
+            if item.parked:
+                # Parking is the hand-over: whoever claims a waiting item takes it.
+                item.holders = []
             if not any(holder.get("session") == entry.session for holder in item.holders):
                 item.holders.append({"session": entry.session, "agent": entry.agent,
                                      "at": entry.at})
@@ -483,19 +502,22 @@ def statistics(project_root: str | Path, since: str | None = None) -> dict:
     durations: list[float] = []
     endings = {DONE: 0, DROPPED: 0, BLOCKED: 0}
     last_event: dict[str, str] = {}
+    parked: set = set()
     ever_claimed: set = set()
 
     for entry in events:
         held = holders.setdefault(entry.id, set())
         # A gap while somebody held it: the session may have ended without
         # saying so, and the next one could not tell. Counted per item, once.
-        if held and last_event.get(entry.id):
+        if held and last_event.get(entry.id) and entry.id not in parked:
             gap = _between(last_event[entry.id], entry.at)
             if gap is not None and gap >= STALE_AFTER_HOURS:
                 went_quiet.add(entry.id)
         last_event[entry.id] = entry.at
 
         if entry.event == EVENT_CLAIM:
+            if entry.id in parked:
+                held.clear()  # as `fold`: a parked item is taken over
             held.add(entry.session)
             ever_claimed.add(entry.id)
             claimed_at.setdefault(entry.id, entry.at)
@@ -511,6 +533,10 @@ def statistics(project_root: str | Path, since: str | None = None) -> dict:
             holders[entry.id] = set()
         elif entry.event == EVENT_BLOCK:
             endings[BLOCKED] += 1
+        if entry.event == EVENT_BLOCK and entry.until:
+            parked.add(entry.id)
+        elif entry.event != EVENT_LOG:
+            parked.discard(entry.id)
 
     now = datetime.datetime.now(datetime.timezone.utc)
     current = fold(load(project_root))
@@ -735,7 +761,7 @@ def _context_lines(item: Item, now: datetime.datetime) -> list[str]:
     if item.ticket:
         marks.append(item.ticket)
     if item.is_stale(now):
-        marks.append(f"stale: untouched for over {STALE_AFTER_HOURS}h")
+        marks.append(f"stale: {item.stale_reason(now)}")
     if item.contested:
         marks.append("claimed by " + " and ".join(item.holder_labels))
     held = " and ".join(item.holder_labels) if item.holders else "nobody"

@@ -100,8 +100,9 @@ def _digest_of(path: str) -> str | None:
         return None
 
 
-def _stale_for(note, relative: str, digests: set) -> bool:
-    """Whether the note's recorded hash for `relative` matches none of `digests`.
+def _stale_for(note, relative: str, digests: dict) -> bool:
+    """Whether the note's recorded hash for `relative` is none of `digests`
+    ({path: digest}) and no copy still holds the lines the note cites there.
 
     False on every uncertainty -- no hash recorded, a null hash, no digest for
     the file in this batch, or any digest unknown (a worktree and the main
@@ -110,9 +111,11 @@ def _stale_for(note, relative: str, digests: set) -> bool:
     distrust the mark, which costs every true one after it."""
     stored_by_scope = dict(zip(note.scope, note.scope_hashes))
     stored = stored_by_scope.get(relative)
-    if stored is None or not digests or None in digests:
+    if stored is None or not digests or None in digests.values() or stored in digests.values():
         return False
-    return stored not in digests
+    from core.notes import cites
+
+    return not cites.unchanged(note, relative, digests)
 
 
 def _rank_for_body(notes: list) -> list:
@@ -161,14 +164,14 @@ def context_for(targets: list[tuple[str, Path, str, str, str]], seen: set, *, po
 
     prior = set(seen)
     considered = set(prior)
-    digests_by_target: dict[tuple, set] = {}
+    digests_by_target: dict[tuple, dict] = {}
     roots: dict[str, tuple[Path, str]] = {}
     cache: dict[str, str | None] = {}
     for name, root, label, relative, absolute in targets:
         roots[name] = (root, label)
         if absolute not in cache:
             cache[absolute] = _digest_of(absolute)
-        digests_by_target.setdefault((name, relative), set()).add(cache[absolute])
+        digests_by_target.setdefault((name, relative), {})[absolute] = cache[absolute]
 
     # C4: a note whose body already sits in a file the harness always loads
     # (`[ai] loaded`) never takes a body slot -- the harness has it in

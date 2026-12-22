@@ -2,6 +2,24 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.12.0
+
+- **A note goes stale on the lines it cites, not on every edit of the file.** One hash per
+  scoped file marked every note about a script whenever the script changed: on a host, 120 of
+  161 stale notes had every line they cite still in the file. A note now records a short hash
+  of each line holding a name it uses, and is stale when one of them is gone; a moved line or
+  a new option beside it is no change. A note that cites nothing in the file keeps the old
+  rule. The audit, the brief, the file-read hint and the Stop gate all use it (ADR-039).
+- **`eos note record-cites <path> [--apply]`** adds the record to notes written before 2.12.0,
+  from the version their hash names. Without it an older note keeps the whole-file rule until
+  its next `amend`.
+- **The undated-count warning reads the title and the section.** A date in the title or in a
+  `## <date>` heading dates the counts under it, and a number of six digits or more is an id:
+  on the same host 22 of 46 warned notes had the date in the title.
+- **A parked item is not stale after a day, and resuming it is not a collision.** An item
+  blocked with `--until` is stale after 14 days, and a claim on it replaces the session that
+  parked it. The lists and `eos work stats` say which of the two kinds of stale an item is.
+
 ## What changed in 2.11.2
 
 - **A commit no longer undoes the check that passed before it.** Git reports a file when it

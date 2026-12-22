@@ -92,3 +92,9 @@ the status of this item" and not two; the index is built by calling the same
 fold the CLI uses. It carries no `stale` column, for the same reason the rest
 of this decision gives: staleness is a question about now, and a value
 computed at build time would answer it with the moment the index was built.
+
+**Amended in 2.12.0: parking is a hand-over.** An item parked with `--until`
+was stale a day later, and the session that resumed it was reported as a second
+holder. On a host all 4 contested items and most stale ones were of these two
+kinds. A parked item is now stale after 14 days without an event, and a claim on
+it replaces its holders. Two sessions claiming an active item are still both named.

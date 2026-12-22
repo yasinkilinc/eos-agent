@@ -273,6 +273,21 @@ def cmd_note_move_generated(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_note_record_cites(args: argparse.Namespace) -> int:
+    from core.notes import cites
+
+    done, problems = cites.record(args.path, apply=args.apply)
+    for problem in problems:
+        print(f"left as it was -- {problem}")
+    if not done:
+        print(f"Nothing to record in {notes.notes_dir(args.path)}.")
+    elif args.apply:
+        print(f"recorded the cited lines of {len(done)} note(s)")
+    else:
+        print(f"{len(done)} note(s) would record the lines they cite; --apply writes them")
+    return 0
+
+
 def cmd_note_eval(args: argparse.Namespace) -> int:
     """Score note search against questions somebody wrote the answers for.
 
@@ -455,7 +470,7 @@ def cmd_note_audit(args: argparse.Namespace) -> int:
         if notes.is_generated(note) or notes.is_bulk_index(note) or notes.expired(note) \
                 or note.path.name in replaced:
             continue
-        sentence = notes.undated_count(note.kind, note.body)
+        sentence = notes.undated_count(note.kind, note.body, note.title)
         if sentence is None:
             continue
         clipped = sentence if len(sentence) <= 100 else sentence[:99] + "…"
@@ -477,6 +492,7 @@ def cmd_note(args: argparse.Namespace) -> int:
         "list": cmd_note_list,
         "search": cmd_note_search,
         "move-generated": cmd_note_move_generated,
+        "record-cites": cmd_note_record_cites,
         "show": cmd_note_show,
         "related": cmd_note_related,
         "graph": cmd_note_graph,
