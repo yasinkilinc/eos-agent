@@ -6,9 +6,11 @@ import fnmatch
 import json
 import os
 import sqlite3
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from core.lib import symbol_store
 from core.lib.paths import is_test_path
 
 
@@ -174,18 +176,27 @@ def read_file(root: str | Path, relative_path: str, max_chars: int = 20000,
     return data
 
 
+def _files_naming(project: Path, needle: str) -> Iterator[tuple[str, list[dict[str, Any]]]]:
+    """(path, symbols) of the files where a symbol's name holds the case-folded
+    `needle`, in the scan's order."""
+    cache_path = project / ".eos" / "data" / "cache" / "file_cache.json"
+    stored = symbol_store.candidates(cache_path, needle)
+    if stored is not None:
+        for path, symbols in stored:
+            yield path, json.loads(symbols)
+        return
+    for path, found in symbol_store.from_cache(_read_json(cache_path, {})):
+        if any(needle in str(symbol.get("name", "")).casefold() for symbol in found):
+            yield path, found
+
+
 def find_symbols(root: str | Path, query: str, max_results: int = 100) -> list[dict[str, Any]]:
     project = require_project(root)
-    cache = _read_json(project / ".eos" / "data" / "cache" / "file_cache.json", {})
     matches: list[dict[str, Any]] = []
     needle = query.casefold()
     from core import symbols as placed
 
-    for path, entry in cache.items() if isinstance(cache, dict) else []:
-        semantic = entry.get("semantic", {}) if isinstance(entry, dict) else {}
-        found = [s for s in (semantic.get("symbols", []) if isinstance(semantic, dict) else []) if isinstance(s, dict)]
-        if not any(needle in str(symbol.get("name", "")).casefold() for symbol in found):
-            continue
+    for path, found in _files_naming(project, needle):
         # Where each one sits, method > class > file (2.x roadmap L3).
         crumbs = placed.rows(path, found)
         for symbol, crumb in zip(found, crumbs):
@@ -205,16 +216,14 @@ def get_parent_implementation(root: str | Path, symbol: str, max_results: int = 
     from core import links
 
     project = require_project(root)
-    cache = _read_json(project / ".eos" / "data" / "cache" / "file_cache.json", {})
     configured = links.read_links(project)
 
     needle = symbol.casefold()
     matches: list[dict[str, Any]] = []
-    for path, entry in cache.items() if isinstance(cache, dict) else []:
+    for path, found in _files_naming(project, needle):
         if not path.startswith(links.PARENT_PREFIX):
             continue
-        semantic = entry.get("semantic", {}) if isinstance(entry, dict) else {}
-        for sym in semantic.get("symbols", []) if isinstance(semantic, dict) else []:
+        for sym in found:
             name = str(sym.get("name", ""))
             if needle not in name.casefold():
                 continue

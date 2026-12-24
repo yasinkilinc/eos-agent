@@ -358,7 +358,7 @@ def _grep_hit(output: str, root: Path, rel_path: str) -> bool:
     for line in output.splitlines():
         path_part = line.split(":", 1)[0]
         try:
-            if Path(path_part).resolve() == target:
+            if (root / path_part).resolve() == target:
                 return True
         except OSError:
             continue
@@ -366,7 +366,9 @@ def _grep_hit(output: str, root: Path, rel_path: str) -> bool:
 
 
 def _bench_find_symbol(root: Path, sampled: list[Symbol]) -> ProbeMetric:
-    """`find_symbol` vs `grep -rn`, both queried with the same plain
+    """`find_symbol` vs `grep -rn` run in the project root (an absolute root
+    would be repeated on every line and make the baseline grow with the
+    directory the project lies in), both queried with the same plain
     identifier (a symbol's last dotted segment, e.g. "submit" for
     "OrderService.submit") -- the term an agent that does not already know
     the qualifying class would actually type. Recall is objective: it is
@@ -402,8 +404,9 @@ def _bench_find_symbol(root: Path, sampled: list[Symbol]) -> ProbeMetric:
                 [
                     "grep", "-rn", "-F",
                     "--exclude-dir=.eos", "--exclude-dir=.git",
-                    "--", query, str(root),
+                    "--", query, ".",
                 ],
+                cwd=root,
                 capture_output=True,
                 text=True,
                 timeout=30,

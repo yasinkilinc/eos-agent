@@ -2,6 +2,18 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.12.2
+
+- **A symbol lookup reads the symbols, not the whole parse cache.** `find_symbol` and
+  `get_parent_implementation` decoded all of `file_cache.json` on every call, calls and imports
+  included: 0.50 of 0.54 s on commons-lang. A scan now also writes `cache/symbols.db`, the
+  symbols alone. Median lookup: commons-lang 274 -> 5.7 ms, Django 178 -> 7.2 ms, with the same
+  answers for 990 queries on five repositories. The first scan after the update writes the
+  file; until then, or when it does not match the cache, a lookup reads the cache as before.
+- **`eos bench` runs grep in the project root.** It passed the absolute path, which grep repeats
+  on every line, so grep's measured text grew with the directory the project lies in. The README
+  tables are measured again.
+
 ## What changed in 2.12.1
 
 - **A line two files of the run ledger hold counts once.** Git merges the ledger by union:

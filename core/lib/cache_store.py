@@ -6,6 +6,7 @@ re-parsing, keeping the knowledge graph complete across incremental runs.
 """
 import hashlib
 import json
+import os
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -13,6 +14,7 @@ from typing import Any, Dict, Optional
 from core.knowledge.semantic import (
     Annotation, Call, Export, Field, FileSemantic, Import, Symbol, Thrown, TypeRef,
 )
+from core.lib import symbol_store
 
 
 # Bump whenever the serialized FileSemantic shape changes in a way that makes
@@ -61,6 +63,9 @@ class CacheStore:
         with open(self._store_path, "w", encoding="utf-8") as f:
             # Compact (2.x roadmap E6): 64.7 MB -> 42.2 MB on a real service.
             json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+            f.flush()
+            written = os.fstat(f.fileno())
+        symbol_store.write(self._store_path, self._data, written)
 
     def get(self, rel_path: str) -> Optional[Dict[str, Any]]:
         return self._data.get(rel_path)

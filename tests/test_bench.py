@@ -116,6 +116,19 @@ def test_grep_baseline_excludes_eos_and_git(tmp_path, monkeypatch):
         assert "--exclude-dir=.git" in cmd
 
 
+def test_grep_baseline_does_not_depend_on_where_the_project_lies(tmp_path):
+    """grep was given the absolute root and repeated it on every line it
+    printed, so the same project measured larger in a longer directory. An
+    agent runs grep in the project."""
+    near, far = tmp_path / "a", tmp_path / ("long-directory-name-" * 5)
+    reports = []
+    for parent in (near, far):
+        parent.mkdir()
+        reports.append(bench.run(_project(parent), samples=5).find_symbol)
+    assert reports[0].baseline_avg_chars == reports[1].baseline_avg_chars
+    assert [r.baseline_recall for r in reports] == [1.0, 1.0]
+
+
 def test_ground_truth_respects_scanner_ignore_config(tmp_path):
     """Ground truth must use the same file-inclusion decision `Scanner`
     uses for a real scan. A second, narrower ignore set here would sample

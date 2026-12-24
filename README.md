@@ -134,9 +134,10 @@ also keeps ledgers and handoffs through Claude Code hooks, on PostgreSQL.
 
 `eos bench` measures EOS's tools against plain baselines on the project you
 point it at ([ADR-011](docs/decisions/011-bench-ground-truth.md)). The
-numbers below are from EOS 2.8.4 on 2026-11-08, Linux (WSL2),
+numbers below are from EOS 2.12.2 on 2026-12-24, Linux (WSL2),
 Python 3.12.3, 50 sampled symbols, seed 0, on shallow clones of five public
-repositories. Tokens are estimated at 2.22 characters per token.
+repositories. Tokens are estimated at 2.22 characters per token. Times are the
+median of three runs on a machine busy with other work.
 
 ### 1. "Where is this symbol defined?"
 
@@ -148,13 +149,20 @@ the difference is how much text the agent has to read, and how long it waits.
 
 | Repository (commit) | Text returned by grep | Text returned by EOS | EOS returns | Time per lookup, grep / EOS |
 |---|---:|---:|---:|---:|
-| [psf/requests](https://github.com/psf/requests) (`3c7baaa`) | 811 tokens | 404 tokens | 2.0x less | 10.1 / 3.6 ms |
-| [spring-projects/spring-petclinic](https://github.com/spring-projects/spring-petclinic) (`500158f`) | 730 tokens | 494 tokens | 1.5x less | 4.7 / 4.9 ms |
-| [expressjs/express](https://github.com/expressjs/express) (`43fca52`) | 10,273 tokens | 882 tokens | 11.6x less | 14.6 / 3.7 ms |
-| [apache/commons-lang](https://github.com/apache/commons-lang) (`fe14f5e`) | 7,667 tokens | 2,015 tokens | 3.8x less | 20.7 / 242.0 ms |
-| [django/django](https://github.com/django/django) (`a1f2b45`) | 8,381 tokens | 1,820 tokens | 4.6x less | 121.8 / 195.8 ms |
+| [psf/requests](https://github.com/psf/requests) (`3c7baaa`) | 375 tokens | 404 tokens | 1.1x more | 13.5 / 1.5 ms |
+| [spring-projects/spring-petclinic](https://github.com/spring-projects/spring-petclinic) (`500158f`) | 394 tokens | 494 tokens | 1.3x more | 7.5 / 1.0 ms |
+| [expressjs/express](https://github.com/expressjs/express) (`43fca52`) | 4,463 tokens | 882 tokens | 5.1x less | 12.0 / 1.1 ms |
+| [apache/commons-lang](https://github.com/apache/commons-lang) (`fe14f5e`) | 5,037 tokens | 2,015 tokens | 2.5x less | 23.6 / 3.9 ms |
+| [django/django](https://github.com/django/django) (`a1f2b45`) | 5,612 tokens | 1,820 tokens | 3.1x less | 134.7 / 7.3 ms |
 
-On the two large repositories EOS is slower than grep.
+EOS returns less where a name is used in many places; on the two small
+repositories it returns a little more. grep runs in the project root, as an
+agent runs it. The EOS time is the lookup inside a running process (the MCP
+server); a command started for one lookup also pays for starting Python.
+
+Until 2.12.2 this table gave grep's text from a run with an absolute path, which
+repeats the directory on every line, and EOS was the slower of the two on
+commons-lang and Django.
 
 ### 2. "What does this file do, and what does it depend on?"
 
@@ -164,11 +172,11 @@ right answer to compare against here, only the size of what the agent reads.
 
 | Repository | Reading the whole file | EOS summary | Result |
 |---|---:|---:|---|
-| requests | 8,386 tokens | 4,295 tokens | EOS 2.0x less |
-| spring-petclinic | 1,854 tokens | 3,787 tokens | EOS 2.0x more (its files are short) |
-| express | 4,934 tokens | 5,090 tokens | about the same |
-| commons-lang | 27,190 tokens | 6,029 tokens | EOS 4.5x less |
-| django | 25,510 tokens | 6,515 tokens | EOS 3.9x less |
+| requests | 8,386 tokens | 4,277 tokens | EOS 2.0x less |
+| spring-petclinic | 1,854 tokens | 3,770 tokens | EOS 2.0x more (its files are short) |
+| express | 4,934 tokens | 5,072 tokens | about the same |
+| commons-lang | 27,190 tokens | 6,011 tokens | EOS 4.5x less |
+| django | 25,510 tokens | 6,497 tokens | EOS 3.9x less |
 
 The summary pays off on large files; on short ones, read the file.
 
@@ -180,6 +188,8 @@ that depend on it. The other four repositories have no such pairs, so this
 was not measured there.
 
 ### Setup cost
+
+Measured with EOS 2.8.4 on 2026-11-08.
 
 | Repository | Source files indexed | Full scan, from nothing |
 |---|---:|---:|
