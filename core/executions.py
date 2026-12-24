@@ -262,13 +262,45 @@ def _rotate(ledger: Path) -> None:
     os.replace(ledger, rotated(ledger, 1))
 
 
+def _drop_repeats(ledger: Path) -> None:
+    """Keep the oldest copy of a line several files hold. A union merge of a
+    clone that rotated and one that only appended brings the moved lines back
+    into the live file, which then rotates at once and pushes the oldest file
+    out before its time. An event without an id stays: nothing tells its repeat
+    from a second call. Called under the writers' lock."""
+    from core.lib import atomic
+
+    seen: set[str] = set()
+    for part in [rotated(ledger, index) for index in range(KEEP_ROTATED, 0, -1)] + [ledger]:
+        try:
+            with open(part, encoding="utf-8", newline="") as handle:
+                lines = handle.read().split("\n")
+                kept = []
+                for line in lines:
+                    if '"id": "' in line:
+                        if line in seen:
+                            continue
+                        seen.add(line)
+                    kept.append(line)
+                if len(kept) < len(lines):
+                    atomic.write_text(part, "\n".join(kept))
+                    late = handle.read()  # eos-event appends without the lock
+                    if late:
+                        with open(part, "a", encoding="utf-8", newline="") as target:
+                            target.write(late)
+        except (OSError, ValueError):
+            continue  # missing, or not readable as text: it rotates as it is
+
+
 def _append(ledger: Path, line: dict) -> None:
     from core.lib import lock
 
     ledger.parent.mkdir(parents=True, exist_ok=True)
     with lock.locked(ledger):
         if ledger.is_file() and ledger.stat().st_size > MAX_LEDGER_BYTES:
-            _rotate(ledger)
+            _drop_repeats(ledger)
+            if ledger.stat().st_size > MAX_LEDGER_BYTES:
+                _rotate(ledger)
         with open(ledger, "a", encoding="utf-8") as handle:
             handle.write(json.dumps({"v": LEDGER_VERSION, **line}, ensure_ascii=False) + "\n")
 
@@ -756,10 +788,14 @@ def _cache_path(ledger: Path) -> Path:
     return _state_dir() / "ledger-cache" / f"{name}.pickle"
 
 
+# Raised when the same lines fold into something else, so no older fold is read back.
+FOLD_VERSION = 2
+
+
 def _cache_key(ledger: Path, stamps: tuple) -> tuple:
     # A Record or Event field added by an upgrade makes an old fold unreadable.
     shape = tuple(f.name for f in dataclasses.fields(Record)) + tuple(f.name for f in dataclasses.fields(Event))
-    return (str(ledger.resolve()), stamps, shape)
+    return (str(ledger.resolve()), stamps, shape, FOLD_VERSION)
 
 
 def _read_cache(path: Path, key: tuple) -> dict[str, Record] | None:
@@ -852,7 +888,9 @@ def _copied(records: dict[str, Record]) -> dict[str, Record]:
 
 
 def _fold(texts: list[str], records: dict[str, Record], needles: set[str] | None) -> None:
-    """Fold the ledger lines in `texts` into `records`, in order."""
+    """Fold the ledger lines in `texts` into `records`, in order. An event id
+    already in its record is the same event read from a second file."""
+    held: dict[str, set] = {}
     text = "".join(t if t.endswith("\n") else t + "\n" for t in texts if t)
 
     def get(execution: str) -> Record:
@@ -880,6 +918,13 @@ def _fold(texts: list[str], records: dict[str, Record], needles: set[str] | None
                     setattr(record, name, data[name])
         elif kind == LINE_EVENT and data.get("execution") and data.get("kind"):
             record = get(data["execution"])
+            if data.get("id"):
+                ids = held.get(record.id)
+                if ids is None:
+                    ids = held[record.id] = {e.id for e in record.events}
+                if data["id"] in ids:
+                    continue
+                ids.add(data["id"])
             values = {name: data.get(name) for name in _EVENT_FIELDS}
             values["ord"] = len(record.events)
             values["id"] = values["id"] or f"{record.id}#{values['ord']}"

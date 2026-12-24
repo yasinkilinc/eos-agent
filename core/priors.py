@@ -129,6 +129,7 @@ def _runs_in(ledger: Path) -> list[Run]:
     starts: dict[str, dict] = {}
     finishes: dict[str, dict] = {}
     reads: dict[str, list[str]] = {}
+    seen: set[tuple[str, str]] = set()  # an event two files hold is one read, as in the full fold
     for text in executions._read_consistently(parts):
         for line in text.splitlines():
             if '"start"' not in line and '"finish"' not in line and NOTE_REF not in line:
@@ -146,6 +147,10 @@ def _runs_in(ledger: Path) -> list[Run]:
                 finishes.setdefault(data["id"], data)  # the first finish holds, as in the full fold
             elif (kind == executions.LINE_EVENT and data.get("kind") == "read" and data.get("execution")
                   and isinstance(data.get("ref"), str) and data["ref"].startswith(NOTE_REF)):
+                if data.get("id"):
+                    if (data["execution"], data["id"]) in seen:
+                        continue
+                    seen.add((data["execution"], data["id"]))
                 reads.setdefault(data["execution"], []).append(data["ref"][len(NOTE_REF):])
     runs = []
     for rid in dict.fromkeys([*starts, *finishes, *reads]):

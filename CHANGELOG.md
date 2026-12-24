@@ -2,6 +2,17 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.12.1
+
+- **A line two files of the run ledger hold counts once.** Git merges the ledger by union:
+  when one clone rotated it and another only appended, the merge brings the moved lines back
+  into the live file. On a shared ledger 109,319 lines were 54,229 distinct ones, so run
+  events and note reads counted twice. An event is now read once per id.
+- **A ledger over its size limit drops repeated lines before it rotates**, and rotates only
+  if it is still over. A merge that doubled the live file made it rotate at once and pushed
+  the oldest file out early. The oldest copy stays; an event without an id is never dropped,
+  because nothing tells its repeat from a second call.
+
 ## What changed in 2.12.0
 
 - **A note goes stale on the lines it cites, not on every edit of the file.** One hash per
