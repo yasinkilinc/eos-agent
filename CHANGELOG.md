@@ -2,6 +2,13 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.12.3
+
+- **Sent messages keep their order within a second.** `eos session show --json` orders a
+  session's sent messages by their stamp, which had second precision: two messages to different
+  sessions in the same second came back in directory order. A message is now stamped to the
+  microsecond, and `sent_at` shows it. Older messages are read as before.
+
 ## What changed in 2.12.2
 
 - **A symbol lookup reads the symbols, not the whole parse cache.** `find_symbol` and

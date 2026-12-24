@@ -251,7 +251,10 @@ def delivery_text(
 
 
 def _now_stamp() -> str:
-    return sessions._stamp()
+    """Microseconds, because `sent_by` orders messages of different inboxes by
+    this stamp alone. Older records are stamped to the second; as text they sort
+    before every later stamp of that second ("+" < ".")."""
+    return sessions._now().isoformat(timespec="microseconds")
 
 
 def _new_id() -> str:

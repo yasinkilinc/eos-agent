@@ -1,5 +1,9 @@
 """The targeted mailbox: one inbox per session, framed delivery, replies by id."""
 
+import datetime
+import itertools
+import json
+
 import pytest
 
 from core import mail, sessions
@@ -198,6 +202,41 @@ def test_sent_by_scans_every_inbox(trio):
     mail.send("sess-a", "gamma", "second")
     mail.send("sess-b", "gamma", "not mine")
     assert [m.body for m in mail.sent_by("sess-a")] == ["first", "second"]
+
+
+@pytest.fixture
+def within_one_second(monkeypatch):
+    """A clock that moves 1 ms per reading and starts on a full second."""
+    start = sessions._now().replace(microsecond=0)
+    ticks = itertools.count()
+    monkeypatch.setattr(
+        sessions,
+        "_now",
+        lambda: start + datetime.timedelta(milliseconds=next(ticks)),
+    )
+    return start
+
+
+def test_sent_by_keeps_send_order_within_a_second(trio, within_one_second):
+    # Alternating inboxes: read file by file, no file order gives this sequence.
+    mail.send("sess-a", "beta", "first")
+    mail.send("sess-a", "gamma", "second")
+    mail.send("sess-a", "beta", "third")
+    assert [m.body for m in mail.sent_by("sess-a")] == ["first", "second", "third"]
+
+
+def test_sent_by_reads_records_stamped_to_the_second(trio, within_one_second):
+    mail.send("sess-a", "beta", "new")
+    old = {
+        "id": "m1",
+        "sender": "sess-a",
+        "sender_name": "alpha",
+        "to": "sess-c",
+        "sent_at": within_one_second.isoformat(timespec="seconds"),
+        "body": "old",
+    }
+    mail._inbox_path("sess-c").write_text(json.dumps(old) + "\n")
+    assert [m.body for m in mail.sent_by("sess-a")] == ["old", "new"]
 
 
 def test_is_delivered(trio):
