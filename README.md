@@ -283,6 +283,50 @@ claude plugin install eos@eos
 eos ai update . --claude plugin                # drop the per-project copies
 ```
 
+### Compaction after a finished step
+
+The harness compacts when its window is full, mostly in the middle of a task. The
+plugin can instead run `/compact` when a turn that finished a step ends, so the
+summary covers finished work. It needs Claude Code 2.1.326 or newer with hooks
+modules turned on; on an older one nothing is compacted. It is off by default; turn
+it on in `.eos/config.toml`:
+
+```toml
+[hooks]
+step_compact_tokens = 100000        # a finished step, past this much context
+step_compact_max_tokens = 150000    # any turn end past this much
+step_compact_commands = ["make release"]   # more regexes that count as a step
+```
+
+A step is a Bash command that succeeded in the foreground: `git commit`,
+`git push`, `eos run finish`, or a match (anywhere in the command) of
+`step_compact_commands`. Set both limits to 0 to turn it off. With `[hooks]
+compact = false` a finished step still compacts, without the list of what to keep.
+
+**Do not set a limit below the context a session holds right after a compaction:**
+it would compact at every turn the limit applies to. In the measured workspace
+that was a median of about 60,000 tokens, 100,000 at the largest. The example's
+`step_compact_tokens = 100000` still works there, because that limit also needs a
+finished step: a turn without one does not compact again. `step_compact_max_tokens`
+has no such condition, so keep it well above the largest.
+
+It does not compact:
+
+- on Devin, in a subagent, in plan mode, or in an unattended run (`claude -p`);
+- while background tasks run;
+- when the answer's last paragraph asks a question;
+- when a `stop` check blocks the turn: the turn goes on, and its next stop is judged
+  as usual and may compact;
+- when a message was sent during the turn or before the compaction starts;
+- again after a request that led to no compaction, until one happens or the
+  context grows by 30,000 tokens.
+
+In a simulation of one workspace these two limits cost 18.6% less than leaving
+the harness to compact at its window. That assumes little is re-read after a
+compaction; with much re-reading it can cost more, so measure your own sessions.
+The numbers, and why not a lower window:
+[ADR-040](docs/decisions/040-compact-at-a-finished-step.md).
+
 ## CLI
 
 | Command | Purpose |

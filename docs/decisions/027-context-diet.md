@@ -77,5 +77,7 @@ The window itself (`autoCompactWindow`) is the host's setting, not EOS's.
 - Every Read runs one short hook process (mtime noted, no content read).
 - Nothing here edits the context: every change enters the conversation before
   or at the harness's own compaction, so the prompt cache is never broken by EOS.
+  One exception since 2.13.0, off by default: EOS runs `/compact` after a
+  finished step or past a size limit (ADR-040).
 - Measure with the host's resident-context table before and after; keep only
   what moves it.

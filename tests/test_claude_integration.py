@@ -94,7 +94,15 @@ def test_every_plugin_hook_names_an_event_the_engine_handles():
             for hook in entry["hooks"]:
                 assert hook["command"].startswith('"${CLAUDE_PLUGIN_ROOT}/hooks/eos-hook" ')
                 named.add(hook["command"].split()[-1])
-    assert named == set(hooks.EVENTS)
+    # The plugin's module calls this one itself, after a turn ends; no harness event does.
+    assert named == set(hooks.EVENTS) - {"compact-due"}
+    assert "compact-due" in hooks.EVENTS
+
+
+def test_the_plugin_names_its_hooks_module():
+    hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    assert hooks["modules"] == ["./step-compact.ts"]
+    assert (PLUGIN / "hooks" / "step-compact.ts").is_file()
 
 
 def test_the_plugin_copies_are_rendered_from_the_templates():

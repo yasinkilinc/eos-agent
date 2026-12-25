@@ -2,6 +2,29 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.13.0
+
+- **EOS can run `/compact` when a work step is done.** The harness compacts when its window
+  is full, mostly in the middle of a task. With `[hooks] step_compact_tokens` set, a turn
+  that finished a step (`git commit`, `git push`, `eos run finish`, or a regex of
+  `step_compact_commands`) with more context than that is followed by `/compact`; with
+  `step_compact_max_tokens`, any turn end past that size is. Both are 0 (off) by default.
+  Claude Code plugin, main session only: not on Devin, in subagents, in plan mode, in
+  unattended runs, while background tasks run or after an answer that asks a question
+  (ADR-040).
+- **It needs Claude Code 2.1.326 or newer with hooks modules turned on.** On an older one
+  nothing is compacted.
+- **With both limits at 0 the plugin still starts one short process** (`eos hook compact-due`)
+  after each answered main-session turn; it delays no answer and prints nothing.
+- **Do not set a limit below what a session holds right after a compaction**: it would compact
+  at every turn the limit applies to. In one measured workspace that was a median of about
+  60,000 tokens, 100,000 at the largest. `step_compact_tokens = 100000` still works there,
+  because that limit also needs a finished step; keep `step_compact_max_tokens` well above.
+- **Measure before keeping it.** A simulation of 141 sessions put 100k and 150k at 18.6% less
+  cost than compacting at the window, assuming 10k tokens re-read afterwards. Real
+  compactions showed more overhead: with 20k re-read it saves 14.7%, with 30k 10.2%, and
+  with 50k re-read and a 30k summary it costs 10.1% more.
+
 ## What changed in 2.12.3
 
 - **Sent messages keep their order within a second.** `eos session show --json` orders a

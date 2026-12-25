@@ -26,7 +26,10 @@ and, sessions starting one directory up, never ran in any of them.
                          and ask once about work items and runs this session
                          left open, work changed after its last check (ADR-028)
                          and references in the answer that cannot be right
-                         (ADR-030) -- every honest answer closes the question
+                         (ADR-030) -- every honest answer closes the question;
+                         a turn it lets go may be worth a compaction
+    compact-due          that request, handed out once; the plugin's own module
+                         asks for it after a turn ends, no harness event does
     stop-failure         a run cut short by the harness (rate limit, overload)
     session-end          one summary line per session (.eos/data/sessions.jsonl)
     pre-agent            the routing decision for an untyped subagent (ADR-025):
@@ -84,7 +87,8 @@ OPT_IN = ("notes", "stale", "probe", "read_cache")
 # with no range is answered once with its outline instead; clear_hint_tokens: a
 # finished run in a session holding more context than this gets one /clear hint.
 NUMERIC = {"outline_lines": 0, "clear_hint_tokens": 150_000, "handoff_tokens": 0, "bash_clip_chars": 0,
-           "resume_gap_minutes": 0, "resume_context_tokens": 100_000, "pressure_tokens": 0}
+           "resume_gap_minutes": 0, "resume_context_tokens": 100_000, "pressure_tokens": 0,
+           "step_compact_tokens": 0, "step_compact_max_tokens": 0}
 # `pressure_tokens` > 0: a prompt while this session's run is open and its context
 # is past that size gets one line per session suggesting /compact now, at a step
 # boundary, instead of the harness compacting mid-step. Set it below the
@@ -95,6 +99,17 @@ NUMERIC = {"outline_lines": 0, "clear_hint_tokens": 150_000, "handoff_tokens": 0
 # the model reads it, by its head and tail (PostToolUse `updatedToolOutput`).
 # `bash_clip_skip`: regexes of commands left alone.
 CLIP_KEEP = 50
+# `step_compact_tokens` > 0: a turn that finished a step (a commit, a push, a closed
+# run, or a command matching a regex of `step_compact_commands`) with more context
+# than this asks for a compaction; `step_compact_max_tokens` > 0: any turn past that
+# size does (`core.step_compact`). Claude Code's main session only. Both are off at 0.
+# A limit below the context a session holds right after a compaction would compact
+# at every turn it applies to: set it well above that (ADR-040).
+LISTS = ("bash_clip_skip", "step_compact_commands")
+COMPACT_INSTRUCTIONS = {
+    "step": "A step just finished. Keep what the next step needs.",
+    "size": "The context is large and work may be unfinished. Keep what the next action needs.",
+}
 # `resume_gap_minutes` > 0: resuming a session idle that long while it holds at
 # least `resume_context_tokens` gets one line, the prompt cache being cold.
 RESUME_TAIL = 1024 * 1024
@@ -232,6 +247,7 @@ class Hook:
     effort: str = ""
     transcript: str = ""
     stop_active: bool = False
+    background: bool = False  # stop: a background task is still running
     compact_summary: str = ""
     # PostToolBatch: every call of the batch, `{tool_name, tool_input}`.
     tool_calls: list = dataclasses.field(default_factory=list)
@@ -312,6 +328,7 @@ def normalize(payload: dict) -> Hook:
         error_type=text("error_type", "error"), prompt=text("prompt", "user_input"),
         effort=str(effort.get("level") or "") if isinstance(effort, dict) else "",
         transcript=text("transcript_path"), stop_active=bool(payload.get("stop_hook_active")),
+        background=isinstance(payload.get("background_tasks"), list) and bool(payload["background_tasks"]),
         compact_summary=text("compact_summary"), tool_response=payload.get("tool_response"),
         tool_calls=[call for call in payload.get("tool_calls") or [] if isinstance(call, dict)]
         if isinstance(payload.get("tool_calls"), list) else [],
@@ -475,7 +492,7 @@ def project_root(start: str | os.PathLike | None) -> Path | None:
 
 def settings(root: Path) -> dict:
     values = ({name: True for name in SETTINGS} | {name: False for name in OPT_IN} | dict(NUMERIC) | dict(TEXTS)
-              | {"bash_clip_skip": []})
+              | {name: [] for name in LISTS})
     try:
         from core.lib.config_io import ConfigIO
 
@@ -496,9 +513,9 @@ def settings(root: Path) -> dict:
     ai = config.get("ai")
     if isinstance(ai, dict) and isinstance(ai.get("data_frame"), str):
         values["data_frame"] = ai["data_frame"].strip()
-    skip = table.get("bash_clip_skip")
-    if isinstance(skip, list):
-        values["bash_clip_skip"] = [p for p in skip if isinstance(p, str)]
+    for name in LISTS:
+        if isinstance(table.get(name), list):
+            values[name] = [p for p in table[name] if isinstance(p, str)]
     return values
 
 
@@ -1189,11 +1206,14 @@ def _pre_compact(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
     lines = ["Keep, word for word: the user's decisions and open questions, and"] + _kept_lines(kept)
     lines.append("Drop raw tool output and file contents: they are on disk and can be read again. Keep what "
                  "was concluded from them, with the path:line it rests on.")
+    lines.append("Drop hook and reminder text: the hooks send it again.")
     return "\n".join(lines)
 
 
 def _post_compact(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
     """Count what the summary kept of what EOS asked it to keep (quality of R2)."""
+    if _step_compaction(hook, cfg):
+        _note_state(hook.session, compact_done=True)  # `compact` off or not: the next request waits for it
     if not cfg["compact"] or not hook.session:
         return ""
     expected = []
@@ -1204,6 +1224,74 @@ def _post_compact(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
     missing = [item for item in expected if item and item not in summary]
     _note_state(hook.session, compacted=len(summary), expected=len(expected), missing=missing)
     return ""
+
+
+def _step_compaction(hook: Hook, cfg: dict) -> bool:
+    """Whether this event belongs to a session that may ask for a compaction."""
+    return (bool(cfg["step_compact_tokens"] or cfg["step_compact_max_tokens"]) and bool(hook.session)
+            and not hook.agent_id and hook.host != DEVIN)
+
+
+def _note_step(hook: Hook, cfg: dict) -> None:
+    # A background command reports success when it starts, not when it is done.
+    if not _step_compaction(hook, cfg) or hook.tool_input.get("run_in_background"):
+        return
+    from core import step_compact
+
+    if step_compact.is_step(hook.command, cfg["step_compact_commands"]):
+        _note_state(hook.session, step=True)
+
+
+def _note_compact_due(hook: Hook, cfg: dict, blocked: bool) -> None:
+    """Record whether the turn ending now is worth a compaction. Written at every
+    stop: the newest line replaces an earlier request nobody took."""
+    if not _step_compaction(hook, cfg):
+        return
+    tokens, why = None, ""
+    if not blocked:
+        try:
+            tokens, why = _compact_decision(hook, cfg)
+        except Exception:  # noqa: BLE001 - cannot tell, ask for nothing
+            pass
+    _note_state(hook.session, **({"compact_due": tokens, "why": why} if why else {"compact_due": None}))
+
+
+def _compact_decision(hook: Hook, cfg: dict) -> tuple[int | None, str]:
+    from core import step_compact
+
+    step_done, last_request = False, None
+    for line in _state(hook.session):
+        if line.get("turn"):
+            step_done = False
+        elif line.get("step"):
+            step_done = True
+        elif "compact_taken" in line:
+            last_request = line["compact_taken"]
+        elif line.get("compact_done"):
+            step_done, last_request = False, None  # the summary holds the step already
+    tokens = _context_tokens(hook.transcript)
+    return tokens, step_compact.decide(
+        tokens=tokens, step_done=step_done, message=hook.last_message, background=hook.background,
+        plan_mode=hook.permission_mode == "plan",
+        attended=os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") != "0", last_request=last_request,
+        soft=cfg["step_compact_tokens"], hard=cfg["step_compact_max_tokens"])
+
+
+def _compact_due(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
+    """The last stop's request as `{"instructions": ...}`, once; '' when there is
+    none, or a new turn or a compaction came after it."""
+    if not _step_compaction(hook, cfg):
+        return ""
+    due, why = None, ""
+    for line in _state(hook.session):
+        if "compact_due" in line:
+            due, why = line["compact_due"], line.get("why")
+        elif "compact_taken" in line or line.get("turn") or line.get("compact_done"):
+            due = None
+    if due is None:
+        return ""
+    _note_state(hook.session, compact_taken=due)
+    return json.dumps({"instructions": COMPACT_INSTRUCTIONS[why]})
 
 
 def _pre_read(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
@@ -1596,6 +1684,8 @@ def _prompt_brief(root: Path, hook: Hook, cfg: dict, agent: str | None, prompt: 
     started = time.monotonic()
     if cfg["inject"] and hook.session:
         _save_task(hook.session, prompt)
+    if _step_compaction(hook, cfg):
+        _note_state(hook.session, turn=True)
     if not cfg["brief"]:
         return ""
     from core import brief, workspace
@@ -1898,6 +1988,7 @@ def _post_tool(root: Path, hook: Hook, cfg: dict, agent: str | None, failed: boo
     output = _post_tool_record(root, hook, cfg, agent, failed)
     if failed or hook.raw_tool != "Bash":
         return output
+    _note_step(hook, cfg)
     updated = _clip_output(root, hook, cfg)
     if updated is None:
         return output
@@ -2448,6 +2539,7 @@ def _stop(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
             _note_state(hook.session, note_carry=_capped("\n\n".join(noted)))
     except Exception:  # noqa: BLE001 - cannot tell, do not stop the turn
         pass
+    _note_compact_due(hook, cfg, blocked=bool(reasons))
     if not reasons:
         return ""
     if mark:
@@ -2626,5 +2718,6 @@ HANDLERS = {
     "pre-tool": _pre_tool_bash,
     "pre-compact": _pre_compact,
     "post-compact": _post_compact,
+    "compact-due": _compact_due,
 }
 EVENTS = tuple(HANDLERS)
