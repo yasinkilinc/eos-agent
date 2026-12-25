@@ -272,8 +272,8 @@ and the researcher agent. `eos init --claude plugin` / `eos ai update
 --claude plugin` then writes no `.claude/` files and removes the ones `files`
 mode wrote, leaving everything else there alone. `[hooks]` in
 `.eos/config.toml` turns each part off (`brief`, `capture`, `hints`,
-`subagents`, `loaded`, `sessions`, `close`, `usage`, `inject`; `notes` is
-opt-in). Why wrappers stay the
+`subagents`, `loaded`, `sessions`, `close`, `usage`, `inject`; `notes` and
+`compact_card` are opt-in). Why wrappers stay the
 default integration and MCP the exception:
 [ADR-026](docs/decisions/026-wrappers-first-mcp-by-exception.md).
 
@@ -326,6 +326,41 @@ the harness to compact at its window. That assumes little is re-read after a
 compaction; with much re-reading it can cost more, so measure your own sessions.
 The numbers, and why not a lower window:
 [ADR-040](docs/decisions/040-compact-at-a-finished-step.md).
+
+**The compaction card.** After a compaction the harness loads the skill texts and the
+files read last again, and every later call re-reads them. EOS can return its own
+result instead for the compactions it starts. It is off by default, and without a step
+compaction limit it has no effect:
+
+```toml
+[hooks]
+compact_card = true    # false turns it back
+```
+
+The summariser still runs. The result is one message with:
+
+- what you typed, word for word: the first 1,500 characters of a message over 2,000,
+  and the newest messages within 8,000 characters in total. A slash command counts when
+  something was typed after its name, except `/compact`;
+- the open run, the work items the session holds and the last 12 files it changed;
+- the names of the skills the session loaded, without their texts;
+- the summary, and the last answer (its last 4,000 characters).
+
+What to know before turning it on:
+
+- The skill texts, the files read last and the text of every `SessionStart` hook for a
+  compaction, other plugins' included, do not come back. The model loads a skill or
+  reads a file again when it needs it.
+- A `/compact` you type and the harness's own compaction keep the harness's result.
+- The summariser is told to leave your messages out of its summary. What the two limits
+  cut from them is then only in the transcript.
+- The plugin has to be 2.14.0 too. With an older one the compaction runs as in 2.13.0.
+- If the card fails or takes more than 10 seconds, the harness's result stays. That
+  summary does not hold your messages word for word, because the summariser was told
+  that EOS adds them; the transcript still has them.
+
+The measurements and the ways tried:
+[ADR-041](docs/decisions/041-eos-builds-the-compaction-result.md).
 
 ## CLI
 

@@ -2,6 +2,26 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.14.0
+
+- **EOS can build the result of its own compaction.** With `[hooks] compact_card = true`, a
+  `/compact` that EOS starts after a finished step or past the size limit (2.13.0) results in
+  one message, the card: what the user typed, word for word up to a size limit; the open run,
+  the held work items and the last 12 changed files; the names of the loaded skills; the
+  summary; the last answer. Off by default, and without step compaction it has no effect.
+  `compact_card = false` turns it back (ADR-041).
+- **The card needs the 2.14.0 plugin as well as the 2.14.0 program.** With an older plugin the
+  compaction runs as in 2.13.0.
+- **What no longer comes back after such a compaction**: the skill texts, the files read last,
+  and the text of every `SessionStart` hook for a compaction, other plugins' included. In the
+  measured workspace the skill texts alone were a median of 48,646 characters.
+- **A `/compact` you type and the harness's own compaction are unchanged.** EOS knows its own
+  by the instructions it gives, seen on Claude Code 2.1.358.
+- **When the card fails, the harness's result stays**: on an error, or after 10 seconds. That
+  summary does not hold your messages word for word, because the summariser was told that EOS
+  adds them. A 600 MB transcript took 2.0 to 6.5 s on a loaded machine, a 2.2 GB one 11.6 to
+  12.0 s.
+
 ## What changed in 2.13.0
 
 - **EOS can run `/compact` when a work step is done.** The harness compacts when its window

@@ -30,6 +30,8 @@ and, sessions starting one directory up, never ran in any of them.
                          a turn it lets go may be worth a compaction
     compact-due          that request, handed out once; the plugin's own module
                          asks for it after a turn ends, no harness event does
+    compact-card         the text that module returns as the result of that
+                         compaction, where `compact_card` is on
     stop-failure         a run cut short by the harness (rate limit, overload)
     session-end          one summary line per session (.eos/data/sessions.jsonl)
     pre-agent            the routing decision for an untyped subagent (ADR-025):
@@ -76,13 +78,16 @@ SETTINGS = ("brief", "capture", "hints", "subagents", "loaded", "sessions", "clo
 # config of the project that owns the changed file, so a workspace gates its
 # projects and not its own scripts. `stale`: only the second half -- a file this
 # session changed left a hand-written note on it false.
-OPT_IN = ("notes", "stale", "probe", "read_cache")
+OPT_IN = ("notes", "stale", "probe", "read_cache", "compact_card")
 # `probe`: append the key names (never the values) of every hook payload to
 # `.eos/data/hook-probe.jsonl`, so a first session on a new host (Devin) shows
 # which fields it sends.
 # `read_cache`: a main-session whole-file Read of a file unchanged (mtime and size)
 # since this session read it whole is answered once with a deny naming the time;
 # asking again reads it. Per-session store of paths only, never contents.
+# `compact_card`: a compaction EOS asked for (`step_compact_tokens` below) results in
+# EOS's own card (`core.compact_card`) instead of the harness's summary and skill texts.
+# No effect while both step limits are 0 (ADR-041).
 # Numeric settings, 0 = off. outline_lines: a main-session Read of a longer file
 # with no range is answered once with its outline instead; clear_hint_tokens: a
 # finished run in a session holding more context than this gets one /clear hint.
@@ -110,6 +115,13 @@ COMPACT_INSTRUCTIONS = {
     "step": "A step just finished. Keep what the next step needs.",
     "size": "The context is large and work may be unfinished. Keep what the next action needs.",
 }
+# What the summariser is told when the card carries the rest. The harness's own prompt
+# asks for a section "All user messages", so the text names it (ADR-041).
+CARD_INSTRUCTIONS = """\
+EOS adds after your summary, word for word: every message the user typed, the open run, the held work items and the changed files. Leave them out of the summary: under "All user messages" write only "in the card", and under files name only what the next step needs.
+Keep: the step in flight and its next action, the user's decisions including answers to questions you asked, open questions, what was concluded with the path:line it rests on, failed tries, what is pending.
+Drop raw tool output and file contents: they are on disk and can be read again.
+Drop hook and reminder text: the hooks send it again."""
 # `resume_gap_minutes` > 0: resuming a session idle that long while it holds at
 # least `resume_context_tokens` gets one line, the prompt cache being cold.
 RESUME_TAIL = 1024 * 1024
@@ -249,6 +261,8 @@ class Hook:
     stop_active: bool = False
     background: bool = False  # stop: a background task is still running
     compact_summary: str = ""
+    compact_instructions: str = ""  # pre-compact: the text after `/compact`
+    accepts: str = ""         # compact-due: "card" from a plugin module that asks for one
     # PostToolBatch: every call of the batch, `{tool_name, tool_input}`.
     tool_calls: list = dataclasses.field(default_factory=list)
     # PostToolUse: what the tool returned (Bash: {stdout, stderr, interrupted, isImage}).
@@ -329,7 +343,9 @@ def normalize(payload: dict) -> Hook:
         effort=str(effort.get("level") or "") if isinstance(effort, dict) else "",
         transcript=text("transcript_path"), stop_active=bool(payload.get("stop_hook_active")),
         background=isinstance(payload.get("background_tasks"), list) and bool(payload["background_tasks"]),
-        compact_summary=text("compact_summary"), tool_response=payload.get("tool_response"),
+        compact_summary=text("compact_summary"), compact_instructions=text("custom_instructions"),
+        accepts=text("accepts"),
+        tool_response=payload.get("tool_response"),
         tool_calls=[call for call in payload.get("tool_calls") or [] if isinstance(call, dict)]
         if isinstance(payload.get("tool_calls"), list) else [],
     )
@@ -399,7 +415,10 @@ def _main(argv: list[str] | None) -> int:
                 from core import sessions
 
                 if sessions.enabled():
-                    text = _coordinate(event, hook, root, agent, cap=_mail_room(event, hook, output))
+                    # A message is handed out once: it waits when a card takes the place of this text.
+                    unseen = root is not None and _card_replaces_start(hook, cfg)
+                    text = _coordinate(event, hook, root, agent,
+                                       cap=None if unseen else _mail_room(event, hook, output))
                     if text:
                         output = _with_mail(output, hook.event or COORDINATED[event], text)
             except Exception:  # noqa: BLE001 - mail never costs the session the handler's output
@@ -1007,9 +1026,9 @@ def _resume_line(transcript: str, cfg: dict) -> str:
             f"{round(tokens / 1000)}k tokens. Cheaper: /compact, or a new session (the brief carries the task).")
 
 
-def _kept(root: Path, session: str) -> dict:
+def _kept(root: Path, session: str, state: list[dict] | None = None) -> dict:
     """What must outlive a compaction: the session's open run, the work it
-    holds, the files it changed."""
+    holds, the files it changed. `state`: the session's lines, when already read."""
     kept = {"runs": [], "work": [], "files": []}
     found = _open_run(root, session)
     if found is not None:
@@ -1032,7 +1051,7 @@ def _kept(root: Path, session: str) -> dict:
     except Exception:  # noqa: BLE001
         pass
     files = []
-    for line in _state(session):
+    for line in _state(session) if state is None else state:
         path = line.get("changed")
         if isinstance(path, str) and path not in files:
             files.append(path)
@@ -1061,11 +1080,7 @@ def _session_start(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
     if hook.source in ("compact", "clear") and hook.session:
         # The context that held the delivered briefs and notes is gone; the
         # dedup that kept them from repeating would now keep them from arriving.
-        for stale in (_prompted_file(hook.session), _state_dir() / f"{_safe(hook.session)}.inject.json"):
-            try:
-                stale.unlink()
-            except OSError:
-                pass
+        _forget_delivered(hook.session)
         _note_state(hook.session, reset=hook.source)
         try:
             _read_cache_file(hook.session).unlink()
@@ -1079,7 +1094,8 @@ def _session_start(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
     if cfg["brief"]:
         from core import brief, workspace
 
-        shown = _report_to_show(root, hook)
+        # In a text the model never gets, the report would count as shown.
+        shown = None if _card_replaces_start(hook, cfg) else _report_to_show(root, hook)
         if shown is not None:
             parts.append(shown.text)
         # The frame leads the records, so the first brief's budget holds it.
@@ -1145,6 +1161,15 @@ def _delivered(session: str) -> set[str]:
         return set()
 
 
+def _forget_delivered(session: str) -> None:
+    """Drop the records of the briefs and notes given: the context no longer holds them."""
+    for stale in (_prompted_file(session), _state_dir() / f"{_safe(session)}.inject.json"):
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+
+
 def _remember(session: str, digests: list[str]) -> None:
     if not session or not digests:
         return
@@ -1200,6 +1225,11 @@ def _pre_compact(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
     what EOS knows must survive, and what need not."""
     if not cfg["compact"] or hook.agent_id:
         return ""
+    # A request whose compaction was cancelled still waits; only EOS's own `/compact` has its text.
+    own = hook.compact_instructions in COMPACT_INSTRUCTIONS.values()
+    if own and _may_card(hook, cfg) and _card_request(_state(hook.session))[1]:
+        _note_state(hook.session, compact_expect=[])  # the card carries them, not the summary
+        return CARD_INSTRUCTIONS
     kept = _kept(root, hook.session)
     expected = [run_id for run_id, _, _ in kept["runs"]] + kept["work"] + kept["files"]
     _note_state(hook.session, compact_expect=expected)
@@ -1253,7 +1283,10 @@ def _note_compact_due(hook: Hook, cfg: dict, blocked: bool) -> None:
             tokens, why = _compact_decision(hook, cfg)
         except Exception:  # noqa: BLE001 - cannot tell, ask for nothing
             pass
-    _note_state(hook.session, **({"compact_due": tokens, "why": why} if why else {"compact_due": None}))
+    request = {"compact_due": tokens, "why": why} if why else {"compact_due": None}
+    if why and cfg["compact_card"]:
+        request["transcript"] = hook.transcript  # the module's own calls do not carry it
+    _note_state(hook.session, **request)
 
 
 def _compact_decision(hook: Hook, cfg: dict) -> tuple[int | None, str]:
@@ -1279,19 +1312,76 @@ def _compact_decision(hook: Hook, cfg: dict) -> tuple[int | None, str]:
 
 def _compact_due(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
     """The last stop's request as `{"instructions": ...}`, once; '' when there is
-    none, or a new turn or a compaction came after it."""
+    none, or a new turn or a compaction came after it. `"result": "card"` asks
+    the module to put the card in the place of the compaction's result. Only one
+    that says it can is asked: the plugin can be older than this engine."""
     if not _step_compaction(hook, cfg):
         return ""
-    due, why = None, ""
+    due, why, transcript = None, "", ""
     for line in _state(hook.session):
         if "compact_due" in line:
-            due, why = line["compact_due"], line.get("why")
+            due, why, transcript = line["compact_due"], line.get("why"), line.get("transcript") or ""
         elif "compact_taken" in line or line.get("turn") or line.get("compact_done"):
             due = None
     if due is None:
         return ""
-    _note_state(hook.session, compact_taken=due)
-    return json.dumps({"instructions": COMPACT_INSTRUCTIONS[why]})
+    card = {}
+    readable = os.path.isfile(transcript) and os.access(transcript, os.R_OK)
+    if hook.accepts == "card" and readable and _may_card(hook, cfg):
+        card = {"result": "card"}
+    _note_state(hook.session, compact_taken=due, **card)
+    return json.dumps({"instructions": COMPACT_INSTRUCTIONS[why], **card})
+
+
+def _may_card(hook: Hook, cfg: dict) -> bool:
+    return cfg["compact_card"] and _step_compaction(hook, cfg)
+
+
+def _card_request(state: list[dict]) -> tuple[str, bool]:
+    """The transcript of the last request handed out, '' when it asked for no
+    card, and whether the compaction it asked for is still to come."""
+    offered, transcript, waiting = "", "", False
+    for line in state:
+        if "compact_due" in line:
+            offered, waiting = line.get("transcript") or "", False
+        elif "compact_taken" in line:
+            waiting = line.get("result") == "card"
+            transcript = offered if waiting else ""
+        elif line.get("turn") or line.get("compact_done"):
+            waiting = False
+    return transcript, waiting
+
+
+def _card_replaces_start(hook: Hook, cfg: dict) -> bool:
+    """Whether a card is to take the place of this session start's text. What is
+    given only once must not go into that text."""
+    return hook.source == "compact" and _may_card(hook, cfg) and _card_request(_state(hook.session))[1]
+
+
+def _compact_card(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
+    """The card for the compaction the last request started; '' leaves the
+    harness's own result. `compact_done` is already written when this is asked."""
+    if not _may_card(hook, cfg):
+        return ""
+    state = _state(hook.session)
+    transcript, _ = _card_request(state)
+    if not transcript:
+        return ""
+    from core import compact_card
+
+    card = compact_card.build(
+        transcript=transcript,
+        kept_lines=_kept_lines(_kept(root, hook.session, state)),
+        summary=hook.compact_summary,
+        last_answer=hook.last_message,
+    )
+    if not card:
+        return ""
+    # A transcript can hold half of a surrogate pair, which UTF-8 cannot print.
+    card = card.encode("utf-8", "replace").decode("utf-8")
+    _forget_delivered(hook.session)  # the card replaces the session-start text that recorded them
+    _note_state(hook.session, card=len(card), card_summary=len(hook.compact_summary))
+    return card
 
 
 def _pre_read(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
@@ -2719,5 +2809,6 @@ HANDLERS = {
     "pre-compact": _pre_compact,
     "post-compact": _post_compact,
     "compact-due": _compact_due,
+    "compact-card": _compact_card,
 }
 EVENTS = tuple(HANDLERS)

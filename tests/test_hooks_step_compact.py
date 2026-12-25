@@ -1,15 +1,17 @@
 """The hooks ask for a compaction at the end of a finished step: `stop` decides,
 `eos hook compact-due` hands the request out once."""
 
+import datetime
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from core import executions, hooks
+from core import compact_card, executions, hooks, mail, report, sessions, work
 
 REPO = Path(__file__).resolve().parents[1]
 EOS = [sys.executable, str(REPO / "core" / "eos.py")]
@@ -111,8 +113,9 @@ class Session:
             },
         )
 
-    def due(self):
-        return self.hook("compact-due")
+    def due(self, accepts="card"):
+        """`accepts`: what the module can use; None is a module that does not say."""
+        return self.hook("compact-due", **({"accepts": accepts} if accepts else {}))
 
 
 @pytest.fixture
@@ -411,3 +414,459 @@ def test_a_wrong_type_in_the_settings_keeps_the_default(project):
 def test_the_compact_instructions_drop_hook_text(session):
     lines = session.hook("pre-compact", trigger="auto").splitlines()
     assert "Drop hook and reminder text: the hooks send it again." in lines
+
+
+# --- the card: EOS's own result for a compaction it asked for ---
+
+CARD = "step_compact_tokens = 1000\nstep_compact_max_tokens = 1001\ncompact_card = true\n"
+TODAYS_TEXT = "Keep, word for word"
+CARD_TEXT = """\
+EOS adds after your summary, word for word: every message the user typed, the open run, \
+the held work items and the changed files. Leave them out of the summary: under \
+"All user messages" write only "in the card", and under files name only what the next \
+step needs.
+Keep: the step in flight and its next action, the user's decisions including answers to \
+questions you asked, open questions, what was concluded with the path:line it rests on, \
+failed tries, what is pending.
+Drop raw tool output and file contents: they are on disk and can be read again.
+Drop hook and reminder text: the hooks send it again.
+"""
+
+
+def _records(project, *records):
+    """Records added to the session's transcript, written as Claude Code does."""
+    with open(project.parent / "t.jsonl", "a", encoding="utf-8") as handle:
+        for record in records:
+            handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+
+def _typed(text):
+    return {"type": "user", "message": {"role": "user", "content": text}}
+
+
+def _skill(name):
+    block = {"type": "tool_use", "name": "Skill", "input": {"skill": name}}
+    return {"type": "assistant", "message": {"role": "assistant", "content": [block]}}
+
+
+def _finished_step(session):
+    session.prompt()
+    session.bash()
+    session.stop(2_000)
+
+
+def _pre_compact(session, instructions=None, trigger="manual"):
+    """`instructions`: the text after `/compact`, null when there is none."""
+    return session.hook(
+        "pre-compact", trigger=trigger, custom_instructions=instructions
+    )
+
+
+def _own_pre_compact(session):
+    """The `/compact` the plugin's module runs, with the text `compact-due` gave it."""
+    return _pre_compact(session, hooks.COMPACT_INSTRUCTIONS["step"])
+
+
+def _compacted(session, summary="SUM"):
+    """The events between the request and the card, in Claude Code's order."""
+    _own_pre_compact(session)
+    session.hook("session-start", source="compact")
+    session.hook("post-compact", trigger="manual", compact_summary=summary)
+
+
+def _card(session, **fields):
+    return session.hook(
+        "compact-card",
+        **{"compact_summary": "SUM", "last_assistant_message": "Done.", **fields},
+    )
+
+
+def test_compact_due_names_the_card_when_it_is_on(project, session):
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    assert json.loads(session.due()) == {
+        "instructions": hooks.COMPACT_INSTRUCTIONS["step"],
+        "result": "card",
+    }
+    assert [line for line in hooks._state("s1") if STATE_KEYS & set(line)][2:] == [
+        {
+            "compact_due": 2_000,
+            "why": "step",
+            "transcript": str(project.parent / "t.jsonl"),
+        },
+        {"compact_taken": 2_000, "result": "card"},
+    ]
+
+
+def test_compact_due_has_no_result_with_the_setting_off(project, session):
+    _hooks_config(project, CARD.replace("true", "false"))
+    _finished_step(session)
+    assert json.loads(session.due()) == {
+        "instructions": hooks.COMPACT_INSTRUCTIONS["step"]
+    }
+
+
+def test_compact_due_has_no_result_without_a_readable_transcript(project, session):
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    (project.parent / "t.jsonl").unlink()
+    assert json.loads(session.due()) == {
+        "instructions": hooks.COMPACT_INSTRUCTIONS["step"]
+    }
+    assert _own_pre_compact(session).startswith(TODAYS_TEXT)
+
+
+@pytest.mark.parametrize("accepts", [None, "something else"])
+def test_a_module_that_does_not_know_the_card_gets_todays_compaction(
+    project, session, accepts
+):
+    """The program and the plugin update apart: nobody would ask for the card."""
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    assert json.loads(session.due(accepts)) == {
+        "instructions": hooks.COMPACT_INSTRUCTIONS["step"]
+    }
+    assert {"compact_taken": 2_000} in hooks._state("s1")
+    assert _own_pre_compact(session).startswith(TODAYS_TEXT)
+    session.hook("post-compact", trigger="manual", compact_summary="SUM")
+    assert _card(session) == ""
+
+
+def test_the_card_does_nothing_without_step_compaction(project, session):
+    _hooks_config(project, "compact_card = true\n")
+    _finished_step(session)
+    assert session.due() == ""
+    assert _own_pre_compact(session).startswith(TODAYS_TEXT)
+    assert _card(session) == ""
+
+
+def test_pre_compact_tells_the_summariser_what_the_card_adds(project, session):
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    session.due()
+    executions.start(project, "a run", session="s1")
+    out = _own_pre_compact(session)
+    assert out.startswith("EOS adds after your summary")
+    assert "- open run" not in out
+    assert len(out.splitlines()) == 4
+    session.hook("post-compact", trigger="manual", compact_summary="SUM")
+    [counted] = [line for line in hooks._state("s1") if "compacted" in line]
+    assert counted["missing"] == []
+
+
+def test_the_card_text_reaches_the_harness_as_it_is_written(
+    project, session, tmp_path, monkeypatch
+):
+    """The way the harness gets it: the plugin's shell entry prints the engine's text."""
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    session.due()
+    launcher = tmp_path / "bin" / "eos"
+    launcher.parent.mkdir()
+    launcher.write_text(f'#!/bin/sh\nexec "{EOS[0]}" "{EOS[1]}" "$@"\n')
+    launcher.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{launcher.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.delenv("CLAUDE_PLUGIN_DATA", raising=False)
+    payload = {
+        "session_id": "s1",
+        "cwd": str(project),
+        "trigger": "manual",
+        "custom_instructions": hooks.COMPACT_INSTRUCTIONS["step"],
+    }
+    done = subprocess.run(
+        ["sh", str(REPO / "plugin" / "hooks" / "eos-hook"), "pre-compact"],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+    )
+    assert (done.returncode, done.stderr) == (0, "")
+    assert done.stdout == CARD_TEXT
+
+
+def test_pre_compact_knows_a_compact_asked_for_its_size(project, session):
+    _hooks_config(project, CARD)
+    session.prompt()
+    session.stop(2_000)
+    due = json.loads(session.due())
+    assert due == {
+        "instructions": hooks.COMPACT_INSTRUCTIONS["size"],
+        "result": "card",
+    }
+    out = _pre_compact(session, due["instructions"])
+    assert out.startswith("EOS adds after your summary")
+
+
+def test_pre_compact_is_unchanged_for_a_typed_compact(project, session):
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    assert _pre_compact(session).startswith(TODAYS_TEXT)
+    assert "card" in session.due()
+    session.prompt("and now the next thing")
+    assert _pre_compact(session).startswith(TODAYS_TEXT)
+
+
+def test_pre_compact_needs_a_card_still_to_come(project, session):
+    """EOS's own text alone is not enough: a turn, a compaction or a newer stop
+    ends the wait."""
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    assert _own_pre_compact(session).startswith(TODAYS_TEXT)
+    assert "card" in session.due()
+    session.prompt("and now the next thing")
+    assert _own_pre_compact(session).startswith(TODAYS_TEXT)
+    session.bash()
+    session.stop(40_000)
+    assert "card" in session.due()
+    _compacted(session)
+    assert _own_pre_compact(session).startswith(TODAYS_TEXT)
+    session.bash()
+    session.stop(2_000)
+    assert "card" in session.due()
+    session.stop(2_100)
+    assert _own_pre_compact(session).startswith(TODAYS_TEXT)
+
+
+@pytest.mark.parametrize("started", [True, False])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"instructions": "keep the parser notes"},
+        {"trigger": "auto"},
+    ],
+    ids=["typed", "typed with text", "auto"],
+)
+def test_pre_compact_is_unchanged_after_eos_own_compact_failed(
+    project, session, started, payload
+):
+    """Cancelled or failed, it writes no `compact_done`; or it never started."""
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    assert "card" in session.due()
+    if started:
+        assert _own_pre_compact(session).startswith("EOS adds after your summary")
+    assert _pre_compact(session, **payload).startswith(TODAYS_TEXT)
+
+
+def test_compact_card_builds_the_card(project, session):
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    _records(project, _typed("build the parser"), _skill("dev"), _typed("then test it"))
+    session.due()
+    run = executions.start(project, "a run", session="s1")
+    _compacted(session)
+    out = _card(session, last_assistant_message="The parser is committed.")
+    assert out.startswith(compact_card.CARD_HEAD)
+    for part in (
+        "[1] build the parser",
+        "[2] then test it",
+        f'- open run {run.id} "a run"',
+        "Skills loaded earlier: dev.",
+        "Summary of the rest:\nSUM",
+        "The parser is committed.",
+    ):
+        assert part in out
+
+
+def test_compact_card_records_its_size(project, session):
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    session.due()
+    _compacted(session)
+    card = _card(session, compact_summary="a summary").removesuffix("\n")
+    assert hooks._state("s1")[-1] == {"card": len(card), "card_summary": 9}
+
+
+def test_compact_card_can_be_printed_whatever_the_transcript_holds(project, session):
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    _records(project, _typed("half an emoji \ud83d here"))
+    session.due()
+    _compacted(session)
+    out = _card(session, compact_summary="S \ud83d", last_assistant_message="A \ud83d")
+    assert "[1] half an emoji ? here" in out
+    assert "S ?" in out and "A ?" in out
+
+
+def test_compact_card_without_a_last_answer(project, session):
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    session.due()
+    _compacted(session)
+    out = _card(session, last_assistant_message=None)
+    assert out.endswith("Summary of the rest:\nSUM\n")
+
+
+@pytest.mark.parametrize(
+    "case", ["off", "blank", "no summary", "subagent", "devin", "no file", "not asked"]
+)
+def test_compact_card_is_silent_when_it_may_not_run(project, session, case):
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    if case != "not asked":
+        assert "card" in session.due()
+    _compacted(session)
+    fields = {}
+    if case == "off":
+        config = project / ".eos" / "config.toml"
+        text = config.read_text(encoding="utf-8")
+        config.write_text(
+            text.replace("compact_card = true", "compact_card = false"),
+            encoding="utf-8",
+        )
+    elif case == "blank":
+        fields = {"compact_summary": " \n"}
+    elif case == "no summary":
+        fields = {"compact_summary": None}
+    elif case == "subagent":
+        fields = {"agent_id": "a1"}
+    elif case == "devin":
+        session.extra = ("--host", "devin")
+    elif case == "no file":
+        (project.parent / "t.jsonl").unlink()
+    assert _card(session, **fields) == ""
+    assert not [line for line in hooks._state("s1") if "card" in line]
+
+
+def test_compact_card_reads_the_state_and_the_transcript_once(
+    project, session, monkeypatch
+):
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    session.due()
+    _compacted(session)
+    transcript = str(project.parent / "t.jsonl")
+    state = str(hooks._state_file("s1"))
+    read = []
+    real_open = io.open
+
+    def counting(file, mode="r", *args, **kwargs):
+        if str(file) in (state, transcript) and "r" in mode:
+            read.append(str(file))
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", counting)
+    monkeypatch.setattr(io, "open", counting)  # what `Path.read_text` calls
+    assert _card(session).startswith(compact_card.CARD_HEAD)
+    assert sorted(read) == sorted([state, transcript])
+
+
+NOTE = "Order flow retries twice"
+PROMPT = "carry on with the order flow retries"
+
+
+@pytest.fixture
+def noted(project):
+    """A project whose session brief and prompt brief share a section: a note
+    that matches both the branch and the prompt."""
+    git = ["git", "-C", str(project), "-c", "user.name=t", "-c", "user.email=t@t"]
+    branch = "feature/order-flow-retries"
+    for args in (
+        ["init", "-q", "-b", branch],
+        ["commit", "-q", "--allow-empty", "-m", "x"],
+    ):
+        subprocess.run(git + args, check=True)
+    note = ["--kind", "finding", "--title", NOTE, "--tags", "order,flow"]
+    body = ["--body", "The order flow retries twice before it fails."]
+    subprocess.run(
+        EOS + ["note", "add", str(project), *note, *body],
+        check=True,
+        capture_output=True,
+    )
+    _hooks_config(project, CARD)
+    return project
+
+
+def test_the_brief_comes_back_after_a_card(noted, session):
+    _finished_step(session)
+    session.due()
+    _compacted(session)
+    assert hooks._delivered("s1")
+    injected = hooks._state_dir() / "s1.inject.json"
+    injected.write_text("{}", encoding="utf-8")
+    assert _card(session).startswith(compact_card.CARD_HEAD)
+    forgotten = not injected.exists()
+    out = session.hook("user-prompt", prompt=PROMPT)
+    assert NOTE in out
+    assert "As given earlier" not in out
+    assert forgotten
+
+
+def test_the_brief_stays_delivered_without_a_card(noted, session):
+    _finished_step(session)
+    session.due()
+    _compacted(session)
+    assert _card(session, compact_summary=" ") == ""
+    out = session.hook("user-prompt", prompt=PROMPT)
+    assert NOTE not in out
+    assert "As given earlier in this conversation: RELATED NOTES" in out
+
+
+# The report's own heading: the brief lists a parked item too.
+REPORTED = "WAITING (1)"
+
+
+def _news(project):
+    """A parked item, and no report that has shown it."""
+    past = datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc)
+    report.note_shown(project, at=past)
+    item = work.open_item(project, "Fresh wait").id
+    fields = {"until": "vpn", "check": "x", "resume": "y"}
+    work.append(project, work.EVENT_BLOCK, item, **fields)
+
+
+def test_a_report_waits_while_a_card_is_awaited(project, session):
+    """The card stands in for the text of this session start."""
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    session.due()
+    _news(project)
+    _own_pre_compact(session)
+    assert REPORTED not in session.hook("session-start", source="compact")
+    session.hook("post-compact", trigger="manual", compact_summary="SUM")
+    assert _card(session)
+    assert REPORTED in session.hook("user-prompt", prompt=PROMPT)
+    assert REPORTED not in session.hook("user-prompt", prompt="and now the next thing")
+
+
+def test_a_report_is_shown_after_a_compaction_without_a_card(project, session):
+    _hooks_config(project, CARD.replace("true", "false"))
+    _finished_step(session)
+    session.due()
+    _news(project)
+    _own_pre_compact(session)
+    assert REPORTED in session.hook("session-start", source="compact")
+
+
+MAIL = "the build is green"
+
+
+def _message(session):
+    """A message from another session, waiting for this one."""
+    session.hook("session-start", source="startup")  # registers it
+    fields = {"host": "", "cwd": "/w", "project_root": "/w", "branch": "main"}
+    sessions.register("sender-1", agent="claude", display_name="writer", **fields)
+    mail.send("sender-1", "s1", MAIL)
+
+
+@pytest.mark.parametrize("summary", ["SUM", " "], ids=["card", "no card"])
+def test_a_message_waits_while_a_card_is_awaited(project, session, summary):
+    _hooks_config(project, CARD)
+    _finished_step(session)
+    session.due()
+    _message(session)
+    _own_pre_compact(session)
+    assert MAIL not in session.hook("session-start", source="compact")
+    session.hook("post-compact", trigger="manual", compact_summary="SUM")
+    assert bool(_card(session, compact_summary=summary)) == (summary == "SUM")
+    assert MAIL in session.hook("user-prompt", prompt=PROMPT)
+    assert MAIL not in session.hook("user-prompt", prompt="and now the next thing")
+
+
+def test_a_message_is_handed_out_after_a_compaction_without_a_card(project, session):
+    _hooks_config(project, CARD.replace("true", "false"))
+    _finished_step(session)
+    session.due()
+    _message(session)
+    _own_pre_compact(session)
+    assert MAIL in session.hook("session-start", source="compact")

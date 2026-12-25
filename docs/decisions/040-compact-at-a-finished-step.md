@@ -3,7 +3,7 @@
 ## Status
 
 Accepted, 2026-12-24 (2.13.0). Amends ADR-027; tried on Claude Code 2.1.357
-and 2.1.358.
+and 2.1.358. Since 2.14.0 EOS can build the result itself (ADR-041).
 
 ## Context
 
