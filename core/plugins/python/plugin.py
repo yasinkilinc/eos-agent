@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import List
 
 from ..base import LanguagePlugin
-from ...knowledge.semantic import Export, FileSemantic, Import, Symbol
+from .. import constants
+from ...knowledge.semantic import Constant, Export, FileSemantic, Import, Symbol
 
 
 class PythonPlugin(LanguagePlugin):
@@ -56,6 +57,8 @@ class PythonPlugin(LanguagePlugin):
                         )
                     )
 
+        self._read_constants(file_sem, tree, content)
+
         # Top-level definitions
         for node in tree.body:
             if isinstance(node, ast.FunctionDef):
@@ -93,3 +96,34 @@ class PythonPlugin(LanguagePlugin):
                 )
 
         return file_sem
+
+    @staticmethod
+    def _read_constants(file_sem: FileSemantic, tree: ast.Module, content: str) -> None:
+        """Names in capitals bound at module or class level, and the ones the file reads."""
+        lines = [line.encode("utf-8") for line in content.split("\n")]
+
+        def written(node: ast.expr) -> str:
+            first, last = node.lineno - 1, node.end_lineno - 1
+            if first == last:
+                return lines[first][node.col_offset:node.end_col_offset].decode("utf-8", "replace")
+            return b"\n".join([lines[first][node.col_offset:], *lines[first + 1:last],
+                               lines[last][:node.end_col_offset]]).decode("utf-8", "replace")
+
+        for owner, body in [(None, tree.body), *((n.name, n.body) for n in tree.body if isinstance(n, ast.ClassDef))]:
+            for node in body:
+                targets = node.targets if isinstance(node, ast.Assign) else (
+                    [node.target] if isinstance(node, ast.AnnAssign) and node.value else [])
+                for target in targets:
+                    if isinstance(target, ast.Name) and constants.NAME.fullmatch(target.id):
+                        file_sem.constants.append(Constant(
+                            name=target.id, value=constants.value(target.id, written(node.value)),
+                            owner=owner, line=node.lineno))
+        uses = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and constants.NAME.fullmatch(node.id):
+                uses[node.id] = None
+            elif isinstance(node, ast.Attribute) and constants.NAME.fullmatch(node.attr):
+                front = node.value
+                name = front.id if isinstance(front, ast.Name) else front.attr if isinstance(front, ast.Attribute) else ""
+                uses[f"{name}.{node.attr}" if name else node.attr] = None
+        file_sem.constant_uses = list(uses)

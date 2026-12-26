@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from core.knowledge.semantic import (
-    Annotation, Call, Export, Field, FileSemantic, Import, Symbol, Thrown, TypeRef,
+    Annotation, Call, Constant, Export, Field, FileSemantic, Import, Symbol, Thrown, TypeRef,
 )
 from core.lib import symbol_store
 
@@ -26,7 +26,7 @@ from core.lib import symbol_store
 #
 # A mismatch drops the whole cache, which costs one full parse -- 1.7 s for
 # 4,000 files -- and is the only way to be sure no stale shape survives.
-_CACHE_FORMAT = 5
+_CACHE_FORMAT = 6
 
 _FORMAT_KEY = "__format__"
 
@@ -145,6 +145,8 @@ class CacheStore:
                 "calls": [asdict(c) for c in file_sem.calls],
                 "thrown": [asdict(x) for x in file_sem.thrown],
                 "codes": list(file_sem.codes),
+                "constants": [asdict(c) for c in file_sem.constants],
+                "constant_uses": list(file_sem.constant_uses),
             }
         if isinstance(file_sem, dict):
             return file_sem
@@ -171,6 +173,8 @@ class CacheStore:
                 calls=[Call(**c) for c in data.get("calls", [])],
                 thrown=[Thrown(**x) for x in data.get("thrown", [])],
                 codes=list(data.get("codes", [])),
+                constants=[Constant(**c) for c in data.get("constants", [])],
+                constant_uses=list(data.get("constant_uses", [])),
             )
         except Exception:
             return None

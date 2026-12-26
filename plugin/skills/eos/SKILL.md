@@ -3,7 +3,7 @@ name: eos
 description: Load when a question needs project-wide facts EOS already indexed — where a symbol lives, what a file affects, what earlier sessions learned — and you want to weigh an EOS tool against a plain Read or Grep before reaching for either.
 ---
 
-# EOS (engine 2.14.0)
+# EOS (engine 2.15.0)
 
 EOS indexes this project into `.eos/data/eos.db`: parsed symbols, imports, a
 project graph, git history, and notes an agent chose to record. It is
@@ -77,13 +77,13 @@ argument. Every command takes `--format json`.
 | `eos note add … --supersedes "<note>"` | Records a note that replaces an older one: the old note stays as the record, search and briefs stop offering it, `note show` points to the new one | When what a note says is no longer true -- rather than writing a second note beside it |
 | `eos note graph [--output file]` | The note graph's size by kind; `--output` writes it for Graphify's community and visual views (`graphify cluster-only <dir> --graph <file> --no-label`) | When the shape of what is known matters more than one note |
 | `eos note related "<note>"` | The notes linked to one: a note citing it, the lessons of a procedure, notes watching the same file or naming the same ticket -- each with its reason | Before acting on a note or a procedure: what else is known next to it |
-| `eos consolidate` | One report of what needs attention: procedures failing or never run, lint, notes that read alike, notes whose files changed, runs open for days, stale work, the verified rate; with `[model_routing] corpus`, routing accuracy on its dev rows and keyword proposals. Changes nothing; `--accept <id>` only records a proposal a person took | Now and then, or before tidying the project's memory |
+| `eos consolidate` | One report of what needs attention: procedures failing or never run, lint, notes that read alike, notes whose files changed, runs open for days, stale work, the verified rate, calls refused again and again (`--refusals`: those alone, fast); with `[model_routing] corpus`, routing accuracy on its dev rows and keyword proposals. Changes nothing; `--accept <id>` only records a proposal a person took | Now and then, or before tidying the project's memory |
 | `eos brief --resume` / `eos brief --for-subagent --task "…"` | What this session left open (runs, held work, failures); the short handoff a subagent should start with | After a clear or a compaction; before starting a subagent by hand |
 | `eos run list` / `eos run show <id>` | Past executions and one run's timeline: which tools ran, against what, with what exit code, and how it ended | Before repeating a task: what happened the last time it was done |
 | `eos run tools [--procedure P] [--target T]` / `eos run diff <id>` | Which tools a task has used, how often, how often they exited non-zero and how the last run went; what one run changed — the paths it recorded and the commits and files in its commit range | When choosing how to do something the project has done before, and when asked what a previous run actually changed |
-| `eos query "<sql>"` | Work joined against everything else indexed: `work_item`, `work_holder`, `work_event` next to `git_commit_ticket`, `note` and any extension's tables | When the question is about work *and* something else — which flow a claim touches, whether its ticket has commits |
+| `eos query "<sql>"` | Work joined against everything else indexed: `work_item`, `work_holder`, `work_event` next to `git_commit_ticket`, `note`, `constant` (name, value, owner, line) and any extension's tables | When the question is about work *and* something else — which flow a claim touches, whether its ticket has commits — or which constant holds a value |
 | `eos rules [--untested]` | Which refusals this code can raise, and what the tests do about each | Before writing a test, and before claiming a behaviour is covered |
-| `eos trace <file>` | What an entry point serves and reaches — **and how much of the system no call graph can reach** | When asked "what does this endpoint do" on a system whose components are looked up by name |
+| `eos trace <file>` | What an entry point serves and reaches, the value of every constant it and its direct dependencies name (`CARD_CHAR = "cardCategory"`) — **and how much of the system no call graph can reach** | When asked "what does this endpoint do" on a system whose components are looked up by name; when an answer needs what a constant holds, not its name |
 | `eos why <file>` | Where a fact came from: detector, origin, confidence, `path:line` — and which detectors found nothing | When an answer looks wrong or suspiciously empty |
 | `eos draft-test <code>` | The skeleton of the missing test -- the right method name, assertion library and code to assert -- with the arrangement left to you | When `eos rules` says a refusal is `reachable`, to start from the file's own conventions rather than a blank line |
 | `eos verify <code>` | Records what an adapter ran and what happened | After running a test, so the next session does not re-run it to find out |
@@ -115,7 +115,7 @@ not come from a person looking at a log as something this system did not make.
 
 ## Costs are shaped by the project, not fixed
 
-The "rough cost" column above is a shape, not a measurement of this codebase.
+What a command costs is not listed above, because it follows the codebase.
 On one Java overlay codebase, `get_context` returned roughly as many tokens as
 reading four or five mid-sized source files directly — informative context for
 that project's size, not a number that transfers to a project ten times

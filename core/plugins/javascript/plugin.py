@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import List
 
 from ..base import LanguagePlugin
-from ...knowledge.semantic import Export, FileSemantic, Import, Symbol
+from .. import constants
+from ...knowledge.semantic import Constant, Export, FileSemantic, Import, Symbol
 
 
 # The optional tail covers `import Default, { Named } from './x'` and
@@ -37,6 +38,10 @@ _RE_REQUIRE = re.compile(
 _RE_EXPORT_FUNC = re.compile(
     r"(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+(?P<name>\w+)",
 )
+# At the start of a line: one inside a function is a local.
+_RE_CONSTANT = re.compile(
+    r"^(?:export\s+)?const\s+(?P<name>[A-Z][A-Z0-9_]+)\s*(?::[^=\n]+)?=(?!>)[ \t]*(?P<value>[^\n]+?)[ \t]*;?[ \t]*$",
+    re.MULTILINE)
 _RE_EXPORT_CONST = re.compile(
     r"export\s+(?:const|let|var)\s+(?P<name>\w+)",
 )
@@ -73,6 +78,13 @@ class JavaScriptPlugin(LanguagePlugin):
         self._prepare_lines(content)
         self._extract_imports(file_sem, content)
         self._extract_symbols(file_sem, content)
+        declared = set()
+        for match in _RE_CONSTANT.finditer(content):
+            name = match.group("name")
+            declared.add(match.start("name"))
+            file_sem.constants.append(Constant(name=name, value=constants.value(name, match.group("value")),
+                                               line=self._line(content, match)))
+        file_sem.constant_uses = constants.uses(content, declared)
         return file_sem
 
     def _extract_imports(self, file_sem: FileSemantic, content: str) -> None:

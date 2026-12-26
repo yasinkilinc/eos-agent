@@ -35,6 +35,12 @@ integration with the harness's format, not engine logic:
   scratch         an editor action on a temp-directory file, which the hook
                   leaves out on purpose (`hooks._relative`). Counted apart
 
+  refusals        the calls that never ran, grouped by tool and reason and kept
+                  when they repeat (REFUSED_CALLS over REFUSED_SESSIONS): the
+                  rule a session meets again because nothing taught it. A group
+                  holds the refuser's own first sentence, without paths, quotes
+                  and numbers, and the file names aimed at; never the command
+
   share = captured / measured, measured = actions minus the three apart;
   None (printed `—`, `core/lib/honest.py`) when nothing was measured.
 
@@ -55,7 +61,12 @@ SLACK = 3
 EDITOR_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 # What the harness writes as the result of a call it never ran.
 _NEVER_RAN = re.compile(r"^(?:<tool_use_error>|PreToolUse:\S+ hook error|Permission for this action was denied"
-                        r"|The user doesn't want to proceed)")
+                        r"|The user doesn't want to proceed|The server-side auto mode classifier gave no verdict)")
+REFUSED_CALLS = 3
+REFUSED_SESSIONS = 2
+_REASON_PREFIX = re.compile(r"^(?:PreToolUse:\S+ hook error:\s*(?:\[[^\]]*\]:\s*)?|<tool_use_error>\s*)")
+_DENIED = re.compile(r"^Permission for this action was denied.*?Reason: \[([^\]]+)\]", re.DOTALL)
+_PROGRAM = re.compile(r"[\w.-]+\.(?:sh|py|js|mjs|ts|rb|pl)\b")
 # Structural keys only: inside a JSON string a quote is escaped, so a tool input
 # that merely mentions "tool_result" does not match these.
 _USE = re.compile(r'"type":\s?"tool_use"')
@@ -85,17 +96,50 @@ def _result_text(content) -> str:
     return ""
 
 
-def _calls(path: Path) -> tuple[dict, dict]:
-    """(tool calls by id, results by id) of one transcript; a result is (time,
-    never ran, moved to the background). A result line that is no error is not
+def _reason(text: str) -> str:
+    """The refuser's first sentence, without what differs from call to call."""
+    denied = _DENIED.match(text)
+    if denied:
+        return f"permission denied: {denied.group(1)}"
+    first = re.split(r"[.:]?\s*(?:\n|</tool_use_error>)|\.\s", _REASON_PREFIX.sub("", text, count=1).strip(), maxsplit=1)[0].rstrip(".:")
+    first = re.sub(r"'[^']*/[^']*'|\"[^\"]*\"|\S*/\S*", "…", first)
+    return re.sub(r"\d+", "N", first)[:140]
+
+
+def _targets(use: dict) -> set[str]:
+    """The file names a refused call aimed at, never the rest of its input."""
+    path = use["input"].get("file_path") or use["input"].get("notebook_path")
+    if path:
+        return {Path(str(path)).name}
+    return set(_PROGRAM.findall(str(use["input"].get("command") or "")))
+
+
+def _repeated(refused: dict) -> list[dict]:
+    found = [{"tool": tool, "reason": reason, "count": group["count"], "sessions": len(group["sessions"]),
+              "targets": dict(group["targets"].most_common(5))}
+             for (tool, reason), group in refused.items()
+             if group["count"] >= REFUSED_CALLS and len(group["sessions"]) >= REFUSED_SESSIONS]
+    return sorted(found, key=lambda f: (-f["count"], f["tool"], f["reason"]))
+
+
+def refusal_lines(found: list[dict]) -> list[str]:
+    return [f"{r['count']}x in {r['sessions']} sessions  {r['tool']}: {r['reason']}"
+            + (f"  ({', '.join(f'{name} {n}' for name, n in r['targets'].items())})" if r["targets"] else "")
+            for r in found]
+
+
+def _calls(path: Path) -> tuple[dict, dict, dict]:
+    """(tool calls by id, results by id, refusal texts by id) of one transcript;
+    a result is (time, never ran, moved to the background). A result line that is no error is not
     decoded: its id, time and background mark are all that is needed, and
     those lines carry every tool's output -- most of a transcript's bytes."""
     uses: dict[str, dict] = {}
     results: dict[str, tuple[float | None, bool, bool]] = {}
+    refusals: dict[str, str] = {}
     try:
         handle = open(path, encoding="utf-8", errors="replace")
     except OSError:
-        return uses, results
+        return uses, results, refusals
     with handle:
         for line in handle:
             if "tool_" not in line:
@@ -131,9 +175,12 @@ def _calls(path: Path) -> tuple[dict, dict]:
                                         "input": tool_input if isinstance(tool_input, dict) else {},
                                         "session": str(entry.get("sessionId") or path.stem)}
                 elif part.get("type") == "tool_result" and part.get("tool_use_id"):
-                    never = bool(part.get("is_error")) and bool(_NEVER_RAN.match(_result_text(part.get("content"))))
+                    text = _result_text(part.get("content")) if part.get("is_error") else ""
+                    never = bool(_NEVER_RAN.match(text))
+                    if never:
+                        refusals[part["tool_use_id"]] = text
                     results[part["tool_use_id"]] = (at, never, False)
-    return uses, results
+    return uses, results, refusals
 
 
 def _ledger_records(root: Path, own: list | None) -> list:
@@ -189,9 +236,10 @@ def report(project_root: str | Path, *, transcripts: str | Path | None = None, s
     named = re.compile("|".join(re.escape(c.program) for c in declared if c.program)) if any(
         c.program for c in declared) else None
     actions = []
+    refused: dict[tuple[str, str], dict] = {}
     for main in mains:
         for part in [main, *sorted((main.parent / main.stem / "subagents").glob("*.jsonl"))]:
-            uses, results = _calls(part)
+            uses, results, refusals = _calls(part)
             if since is not None:
                 times = [use["at"] for use in uses.values() if use["at"] is not None]
                 if part == main and times and min(times) >= since:
@@ -199,6 +247,15 @@ def report(project_root: str | Path, *, transcripts: str | Path | None = None, s
                 uses = {key: use for key, use in uses.items() if use["at"] is not None and use["at"] >= since}
                 if uses:
                     touched.add(main.stem)
+            for tool_use_id, text in refusals.items():
+                use = uses.get(tool_use_id)
+                if use is None:
+                    continue
+                group = refused.setdefault((use["name"], _reason(text)),
+                                           {"count": 0, "sessions": set(), "targets": collections.Counter()})
+                group["count"] += 1
+                group["sessions"].add(main.stem)
+                group["targets"].update(_targets(use))
             for tool_use_id, use in uses.items():
                 end, never, moved = results.get(tool_use_id, (None, False, False))
                 if use["name"] in EDITOR_TOOLS:
@@ -274,7 +331,7 @@ def report(project_root: str | Path, *, transcripts: str | Path | None = None, s
         window = {"since": datetime.datetime.fromtimestamp(since, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                   "started_since": started}
     return {"transcripts": str(folder), "sessions": len(touched) if since is not None else len(mains), **window,
-            **halves,
+            **halves, "refusals": _repeated(refused),
             "captured": captured, "measured": measured,
             "share": round(captured / measured, 4) if measured else None,
             **{key: sum(h[key] for h in halves.values()) for key in ("outside_run", "never_ran", "scratch")},

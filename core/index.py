@@ -31,7 +31,7 @@ from core import links
 from core import notes
 from core.lib.config_io import ConfigIO
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # Search results scoring below this fraction of the best BM25 score are cut.
 # The OR query (0.35.0) made a question in a sentence find its answer; it also
@@ -242,6 +242,24 @@ CREATE TABLE symbol (
 );
 CREATE INDEX symbol_by_short ON symbol(short);
 CREATE INDEX symbol_by_node ON symbol(nid);
+-- A named constant with its value as written (NULL: withheld, it reads like a
+-- credential), and which files name one: `qualifier` is what stands before the dot.
+CREATE TABLE constant (
+    nid INTEGER NOT NULL REFERENCES node(nid),
+    name TEXT NOT NULL,
+    owner TEXT,
+    value TEXT,
+    line INTEGER
+);
+CREATE INDEX constant_by_name ON constant(name);
+CREATE INDEX constant_by_value ON constant(value);
+CREATE TABLE constant_use (
+    nid INTEGER NOT NULL REFERENCES node(nid),
+    name TEXT NOT NULL,
+    qualifier TEXT NOT NULL,
+    PRIMARY KEY (nid, name, qualifier)
+) WITHOUT ROWID;
+CREATE INDEX constant_use_by_name ON constant_use(name);
 CREATE TABLE edge (
     src INTEGER NOT NULL REFERENCES node(nid),
     dst INTEGER NOT NULL REFERENCES node(nid),
@@ -1166,7 +1184,8 @@ def _load_verifications(build: BuildContext) -> None:
 
 
 def _load_symbols(build: BuildContext, data: Path, nid_by_path: dict[str, int]) -> None:
-    """The parsers' symbols from the scan's file cache, each linked to its parent."""
+    """The parsers' symbols and constants from the scan's file cache, each symbol
+    linked to its parent."""
     from core import symbols
 
     path = data / "cache" / "file_cache.json"
@@ -1178,9 +1197,15 @@ def _load_symbols(build: BuildContext, data: Path, nid_by_path: dict[str, int]) 
         build.issue("symbols", None, "file_cache.json is not readable JSON; symbols not indexed")
         return
     rows, sid = [], 0
+    constants, uses = [], []
     for rel, entry in sorted(cache.items()) if isinstance(cache, dict) else []:
         nid = nid_by_path.get(rel)
         semantic = entry.get("semantic") if isinstance(entry, dict) else None
+        if nid is not None and isinstance(semantic, dict):
+            constants.extend((nid, c["name"], c["owner"], c["value"], c["line"])
+                             for c in semantic.get("constants") or [])
+            uses.extend((nid, use.rpartition(".")[2], use.rpartition(".")[0])
+                        for use in semantic.get("constant_uses") or [])
         found = [s for s in (semantic.get("symbols") or []) if isinstance(s, dict)] if isinstance(semantic, dict) else []
         if nid is None or not found:
             continue
@@ -1193,6 +1218,11 @@ def _load_symbols(build: BuildContext, data: Path, nid_by_path: dict[str, int]) 
     build.conn.executemany(
         "INSERT INTO symbol(sid, nid, name, short, kind, line, end_line, parent_id, breadcrumb) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    build.conn.executemany("INSERT INTO constant(nid, name, owner, value, line) VALUES (?, ?, ?, ?, ?)", constants)
+    # A name in capitals that no file here declares is an enum's or a library's.
+    known = {name for _, name, *_ in constants}
+    build.conn.executemany("INSERT OR IGNORE INTO constant_use(nid, name, qualifier) VALUES (?, ?, ?)",
+                           (use for use in uses if use[1] in known))
 
 
 def _load_brain(build: BuildContext) -> None:

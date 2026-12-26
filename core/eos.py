@@ -222,7 +222,8 @@ def main(argv: list[str] | None = None) -> int:
     cost_p.add_argument("--format", choices=("text", "json"), default="text")
     cost_p.add_argument("--context", action="store_true",
                         help="What this project's agent sessions keep re-reading, by source, from the "
-                             "harness's transcripts (tokens x calls kept), checked against their cache reads")
+                             "harness's transcripts (tokens x calls kept), checked against their cache reads; "
+                             "a session counts when it started in the project or a folder inside it")
     cost_p.add_argument("--sessions", action="store_true",
                         help="Per session: what EOS delivered against what the model read, joined from "
                              "telemetry, routing-usage and the hooks' session lines")
@@ -234,7 +235,9 @@ def main(argv: list[str] | None = None) -> int:
     cost_p.add_argument("--until", help="With --requests: seen on or before this date (YYYY-MM-DD)")
     cost_p.add_argument("--compare", help="With --requests: split the window at this date (YYYY-MM-DD) and show "
                                           "each part's tokens per call before and after")
-    cost_p.add_argument("--transcripts", help="With --context or --requests: the transcript folder (default: the harness's)")
+    cost_p.add_argument("--transcripts", help="With --context or --requests: read only this transcript folder (default: "
+                                              "the harness's; --context adds the sessions started in a folder inside "
+                                              "the project)")
 
     findings_p = sub.add_parser("findings", help="Recorded runs and what they were judged to be")
     add_path(findings_p)
@@ -453,6 +456,9 @@ def main(argv: list[str] | None = None) -> int:
     consolidate_p.add_argument("--since", default=None, metavar="TIME",
                                help="ACTION CAPTURE counts only actions after this ISO time (a release's "
                                     "install), in every session written since, not the newest 20")
+    consolidate_p.add_argument("--refusals", action="store_true",
+                               help="Only the calls refused again and again, by tool and reason; with --since, "
+                                    "only those after it")
     consolidate_p.add_argument("--accept", default=None, metavar="ID",
                                help="Record that a person took this proposal (its id from the report); "
                                     "writes .eos/data/consolidate-accepted.jsonl, never the config")

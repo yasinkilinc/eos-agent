@@ -329,3 +329,93 @@ def test_a_tool_input_that_quotes_a_transcript_line_is_still_a_tool_call(project
     _event(project, "x-1", 11, tool="write", tool_use_id="e1")
 
     assert (_measure(project, folder)["editor"]["captured"], _measure(project, folder)["measured"]) == (1, 1)
+
+
+# -- 2.15.0: calls refused again and again -------------------------------------------
+
+GUARD = "PreToolUse:Bash hook error: [command hook 3]: guard: blocked reading {} to learn its usage. Use --help.\n"
+
+
+def _refused(folder, session, first, commands, text=GUARD):
+    entries = []
+    for offset, command in enumerate(commands):
+        tid = f"{session}-{first + offset}"
+        entries += [_use(tid, "Bash", first + offset, session=session, command=command),
+                    _result(tid, first + offset, text.format(f"/x/{offset}/tool.sh"), error=True, session=session)]
+    _write(folder / f"{session}.jsonl", entries)
+
+
+def test_the_same_refusal_in_two_sessions_is_one_line_with_what_was_aimed_at(project, tmp_path):
+    folder = tmp_path / "t"
+    _refused(folder, "s1", 10, ["cat scripts/db.sh | head", "sed -n 1,40p scripts/db.sh"])
+    _refused(folder, "s2", 10, ["cat scripts/search.sh SECRET-WORD"])
+
+    [found] = _measure(project, folder)["refusals"]
+
+    assert (found["count"], found["sessions"], found["tool"]) == (3, 2, "Bash")
+    assert found["reason"] == "guard: blocked reading … to learn its usage"
+    assert found["targets"] == {"db.sh": 2, "search.sh": 1}
+    assert "SECRET-WORD" not in json.dumps(found)
+
+
+def test_a_refusal_below_the_floor_or_in_one_session_is_not_a_pattern(project, tmp_path):
+    folder = tmp_path / "t"
+    _refused(folder, "s1", 10, ["cat a.sh"] * 5)
+    assert _measure(project, folder)["refusals"] == []
+    _refused(folder, "s2", 10, ["cat a.sh"], text="PreToolUse:Bash hook error: [h]: another rule")
+    assert _measure(project, folder)["refusals"] == []
+
+
+def test_a_command_that_ran_and_failed_is_not_a_refusal(project, tmp_path):
+    folder = tmp_path / "t"
+    for session in ("s1", "s2"):
+        _refused(folder, session, 10, ["pytest"] * 3, text="Exit code 1\nassert failed")
+    assert _measure(project, folder)["refusals"] == []
+
+
+def test_a_denied_permission_names_its_reason_and_an_unjudged_call_never_ran(project, tmp_path):
+    folder = tmp_path / "t"
+    denied = "Permission for this action was denied by the auto mode classifier. Reason: [Unwanted Actions]. Go on."
+    unjudged = "The server-side auto mode classifier gave no verdict for Agent: a hook changed this call. {}"
+    for session in ("s1", "s2"):
+        _refused(folder, session, 10, ["rm a"] * 2, text=denied)
+        _refused(folder, f"{session}-b", 10, ["ls"] * 3, text="PreToolUse:Bash hook error: [h]: BLOCKED: ask first.")
+    _refused(folder, "s3", 10, ["ls"] * 2, text=unjudged)
+    _refused(folder, "s4", 10, ["ls"] * 1, text=unjudged)
+    reasons = [f["reason"] for f in _measure(project, folder)["refusals"]]
+    assert reasons == ["BLOCKED: ask first", "permission denied: Unwanted Actions",
+                       "The server-side auto mode classifier gave no verdict for Agent: a hook changed this call"]
+
+
+def test_since_counts_only_the_refusals_after_it(project, tmp_path):
+    folder = tmp_path / "t"
+    _refused(folder, "s1", 10, ["cat a.sh"] * 2)
+    _refused(folder, "s2", 100, ["cat a.sh"] * 2)
+    assert _measure(project, folder)["refusals"][0]["count"] == 4
+    assert _measure(project, folder, since=action_capture._seconds(_at(50)))["refusals"] == []
+
+
+def test_consolidate_prints_the_repeated_refusals(project, tmp_path, monkeypatch):
+    folder = tmp_path / "t"
+    monkeypatch.setattr(context_cost, "transcripts_dir", lambda root: folder)
+    _refused(folder, "s1", 10, ["cat scripts/db.sh"] * 2)
+    _refused(folder, "s2", 10, ["cat scripts/db.sh"])
+    text = consolidate.render(consolidate.report(project))
+    assert "CALLS REFUSED AGAIN AND AGAIN (1)" in text
+    assert "3x in 2 sessions  Bash: guard: blocked reading … to learn its usage  (db.sh 3)" in text
+
+
+def test_consolidate_refusals_prints_them_alone_and_says_when_there_are_none(project, tmp_path, monkeypatch, capsys):
+    from core.eos import main
+
+    folder = tmp_path / "t"
+    monkeypatch.setattr(context_cost, "transcripts_dir", lambda root: folder)
+    monkeypatch.setattr(consolidate, "report", lambda *a, **k: pytest.fail("the full report is the slow path"))
+    monkeypatch.setattr("sys.argv", ["eos", "consolidate", str(project), "--refusals"])
+    assert main() == 0
+    assert "No call was refused 3 times or more over 2 sessions or more" in capsys.readouterr().out
+    _refused(folder, "s1", 10, ["cat scripts/db.sh"] * 2)
+    _refused(folder, "s2", 10, ["cat scripts/db.sh"])
+    assert main() == 0
+    out = capsys.readouterr().out
+    assert out.startswith("CALLS REFUSED AGAIN AND AGAIN (1)") and "db.sh 3" in out

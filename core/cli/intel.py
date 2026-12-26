@@ -509,6 +509,9 @@ def cmd_ask(args: argparse.Namespace) -> int:
     return 0
 
 
+TRACE_CONSTANTS = 25
+
+
 def cmd_trace(args: argparse.Namespace) -> int:
     """What an entry point reaches, and what the call graph cannot see from it."""
     try:
@@ -540,6 +543,19 @@ def cmd_trace(args: argparse.Namespace) -> int:
               f"{', '.join(c['code'] for c in answer['codes'][:6])}")
     else:
         print("  no behaviour code is reachable by call edges from here")
+    if answer["constants"]:
+        named = list({(c["path"], c["line"], c["name"]): c for c in answer["constants"]}.values())
+        by_file: dict[str, list] = {}
+        for constant in named[:TRACE_CONSTANTS]:
+            by_file.setdefault(constant["path"], []).append(constant)
+        print(f"  names {len(named)} constant(s), itself or in a file it depends on:")
+        for path, found in by_file.items():
+            print(f"    {path}")
+            for c in found:
+                value = c["value"] if c["value"] is not None else "(withheld: reads like a credential)"
+                print(f"      {c['line']}  {c['name']} = {value}")
+        if len(named) > TRACE_CONSTANTS:
+            print(f"    … and {len(named) - TRACE_CONSTANTS} more: --format json, or trace the file that names them")
 
     # Printed every time, not only when it is inconvenient. A trace that
     # reported only what it could follow would be a confident, incomplete
@@ -596,6 +612,19 @@ def cmd_consolidate(args: argparse.Namespace) -> int:
         if since is None:
             print(f"error: --since {args.since!r} is not an ISO time (e.g. 2026-10-13T18:08:00Z)", file=sys.stderr)
             return 2
+    if args.refusals:
+        from core import action_capture
+
+        found = action_capture.report(args.path, since=since)["refusals"]
+        if args.format == "json":
+            print(json.dumps(found, indent=2, ensure_ascii=False))
+        elif found:
+            print("\n".join([f"CALLS REFUSED AGAIN AND AGAIN ({len(found)})",
+                             *(f"  {line}" for line in action_capture.refusal_lines(found))]))
+        else:
+            print(f"No call was refused {action_capture.REFUSED_CALLS} times or more over "
+                  f"{action_capture.REFUSED_SESSIONS} sessions or more.")
+        return 0
     try:
         data = consolidate.report(args.path, since=since)
     except (OSError, ValueError) as exc:  # a malformed config.toml is a TOMLDecodeError, a ValueError

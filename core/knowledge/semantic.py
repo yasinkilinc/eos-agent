@@ -119,6 +119,15 @@ class Thrown:
 
 
 @dataclass
+class Constant:
+    """A named constant and its value as written; None when it reads like a credential."""
+    name: str
+    value: Optional[str] = None
+    owner: Optional[str] = None
+    line: int = 0
+
+
+@dataclass
 class Call:
     """A method call resolved to the declared type of its receiver.
 
@@ -154,6 +163,9 @@ class FileSemantic:
 
     A test asserting a refusal names the code without throwing it, so both
     sides are needed to answer "is this behaviour tested at all"."""
+    constants: List[Constant] = field(default_factory=list)
+    constant_uses: List[str] = field(default_factory=list)
+    """Constants the file names, `NAME` or `Owner.NAME`, each once."""
     parsed_at: Optional[str] = None
     """When this file was actually parsed, UTC.
 

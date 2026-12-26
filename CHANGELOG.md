@@ -2,6 +2,29 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.15.0
+
+- **EOS indexes constants with their values.** `static final` fields and interface fields in
+  Java, names in capitals at module or class level in Python and at the start of a line in
+  JavaScript and TypeScript. `eos trace <file>` prints the value of each constant the file and
+  its direct dependencies name, and `eos query` reads the tables `constant` and `constant_use`,
+  so a value also leads back to its name. Not indexed: enum constants and a Java array written
+  with braces. A value that reads like a credential is withheld (ADR-042).
+- **`eos consolidate` counts the calls that were refused again and again**: a hook's block, a
+  denied permission, a call the harness turned down, at least 3 times over 2 sessions, by tool
+  and reason, with the file names they aimed at. `--refusals` prints that section alone; the
+  command itself is not printed. A call the auto mode classifier gave no verdict on now counts
+  as one that never ran, in ACTION CAPTURE too.
+- **`/eos:retro`**, a plugin skill you start yourself: it reads those counts and the failed runs,
+  finds the cause of each and proposes one fix. It changes nothing before you choose.
+- **A Java field's line** was the line before it when the field followed another statement.
+- **`eos cost --context` picks sessions by where they started.** A session counts when its first
+  recorded folder is the project or a folder inside it (a subfolder, a worktree); the harness's
+  folder name cannot tell `app/x` from `app-x`. Sessions started above the project that later
+  worked in it are named in one line and not counted: the project's hooks did not load for them.
+- **The first scan after the update reads every file again**, because the parse cache has a new
+  format.
+
 ## What changed in 2.14.0
 
 - **EOS can build the result of its own compaction.** With `[hooks] compact_card = true`, a

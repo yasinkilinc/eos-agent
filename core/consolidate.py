@@ -723,6 +723,9 @@ def render(data: dict) -> str:
     action_line = action_capture.render_line(data.get("action_capture") or {})
     if action_line:
         lines += ["", action_line]
+    lines += block("CALLS REFUSED AGAIN AND AGAIN",
+                   action_capture.refusal_lines((data.get("action_capture") or {}).get("refusals", [])),
+                   "eos consolidate . --refusals; /eos:retro weighs a fix for each")
     prior = data.get("priors") or {}
     if prior.get("runs"):
         state = "on" if prior["alpha"] else "off"

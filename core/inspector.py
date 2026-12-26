@@ -954,6 +954,8 @@ def trace(project_root: str | Path, target: str, depth: int = 4) -> dict[str, An
         paths = [entry["path"] for entry in reached["dependencies"]]
         endpoints = _routes_for(conn, [normalized])
         codes = _codes_for(conn, [normalized, *paths])
+        direct = _index.impact_rows(conn, normalized, depth=1)["dependencies"]
+        constants = _constants_for(conn, [reached["file"], *(entry["path"] for entry in direct)])
         unreachable = _runtime_wired(conn)
     finally:
         conn.close()
@@ -964,6 +966,7 @@ def trace(project_root: str | Path, target: str, depth: int = 4) -> dict[str, An
         "reaches": reached["dependencies"],
         "endpoints": endpoints,
         "codes": codes,
+        "constants": constants,
         "runtime_wired": unreachable,
         "truncated": reached.get("truncated", False),
     }
@@ -990,6 +993,41 @@ def _codes_for(conn, paths: list[str]) -> list[dict[str, Any]]:
         f"WHERE f.predicate = 'throws-code' AND n.path IN ({placeholders}) "
         "ORDER BY f.object", paths).fetchall()
     return [{"code": code, "path": path} for code, path in rows]
+
+
+def _constants_for(conn, paths: list[str]) -> list[dict[str, Any]]:
+    """The constants these files name, with their values, in the order of the files.
+
+    A name is matched to a declaration the file can see: the owner written before
+    the dot, else its own, else one of a file it depends on. A name none of those
+    declares is left out; a name several declare gives each of them."""
+    from core import index as _index
+
+    if not _index.has_tables(conn, ("constant", "constant_use")):
+        return []
+    found: list[dict[str, Any]] = []
+    for path in paths:
+        uses = conn.execute("SELECT u.name, u.qualifier FROM constant_use u JOIN node n USING (nid) "
+                            "WHERE n.path = ? ORDER BY u.name, u.qualifier", (path,)).fetchall()
+        if not uses:
+            continue
+        near = {entry["path"] for entry in _index.impact_rows(conn, path, depth=1)["dependencies"]}
+        seen = set()
+        for name, qualifier in uses:
+            declared = conn.execute("SELECT c.name, c.value, c.owner, n.path, c.line FROM constant c "
+                                    "JOIN node n USING (nid) WHERE c.name = ? ORDER BY n.path, c.line",
+                                    (name,)).fetchall()
+            if qualifier and qualifier not in ("this", "self", "cls", "super"):
+                declared = [d for d in declared if qualifier == (d[2] or Path(d[3]).stem)]
+                declared = [d for d in declared if d[3] == path or d[3] in near] or declared
+            else:
+                declared = ([d for d in declared if d[3] == path]
+                            or [d for d in declared if d[3] in near])
+            for row in declared:
+                if row not in seen:
+                    seen.add(row)
+                    found.append({**dict(zip(("name", "value", "owner", "path", "line"), row)), "used_by": path})
+    return found
 
 
 def _runtime_wired(conn) -> dict[str, Any]:

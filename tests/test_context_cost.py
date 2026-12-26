@@ -150,3 +150,43 @@ def test_a_table_that_explains_more_than_the_reads_says_it_over_counts():
                 {"source": "tool: Read", "resident_tokens": 600, "entered_tokens": 300, "share": 0.5}]}
     assert "over-counts" in context_cost.render(data)
     assert "over-counts" not in context_cost.render({**data, "explained": 0.97})
+
+
+def _started_in(cwd, mid, *later):
+    events = [{"type": "user", "timestamp": "2026-10-20T10:00:00Z", "cwd": cwd, "message": {"content": "go"}},
+              _assistant(mid + "a", 10), _assistant(mid + "b", 10)]
+    return events + [{"type": "user", "timestamp": "2026-10-20T10:00:05Z", "cwd": w, "message": {"content": "x"}}
+                     for w in later]
+
+
+def test_project_sessions_are_chosen_by_cwd_not_by_the_lossy_folder_name(tmp_path, monkeypatch):
+    """`app/x` and `app-x` share the harness's folder prefix; only the session's
+    first cwd tells a subdirectory or worktree of the project from a sibling."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = (tmp_path / "work" / "app")
+    (root / "sub").mkdir(parents=True)
+    root = root.resolve()
+    own = context_cost.transcripts_dir(root)
+    for folder, cwd in ((own, str(root)), (context_cost.transcripts_dir(root / "sub"), str(root / "sub")),
+                        (context_cost.transcripts_dir(str(root) + "-old"), str(root) + "-old")):
+        folder.mkdir(parents=True)
+        _session(folder / "s.jsonl", _started_in(cwd, folder.name))
+    found = context_cost.session_files(root)
+    assert sorted(p.parent.name for p in found) == sorted([own.name, own.name + "-sub"])
+    assert context_cost.report(root)["sessions"] == 2
+
+
+def test_a_session_started_above_the_project_is_named_not_counted(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = (tmp_path / "work" / "app")
+    root.mkdir(parents=True)
+    root = root.resolve()
+    above = context_cost.transcripts_dir(root.parent)
+    above.mkdir(parents=True)
+    _session(above / "in.jsonl", _started_in(str(root.parent), "i", str(root)))
+    _session(above / "elsewhere.jsonl", _started_in(str(root.parent), "e", str(root) + "-old"))
+    data = context_cost.report(root)
+    assert data["sessions"] == 0 and data["outside_sessions"] == 1
+    assert "1 session(s) started in a folder above this project" in context_cost.render(data)
+    assert context_cost.report(root, since="2026-11-01")["outside_sessions"] == 0
+    assert context_cost.report(root, transcripts=above)["outside_sessions"] is None

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import re
 import statistics
 from pathlib import Path
@@ -63,6 +64,68 @@ def transcripts_dir(project_root: str | Path) -> Path:
     """Where the harness keeps this project's sessions: its path with every
     character but letters and digits turned into '-'."""
     return Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(project_root))
+
+
+def _inside(cwd: str, root: str) -> bool:
+    return cwd == root or cwd.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _start(path: Path) -> tuple[str, str]:
+    """A session's first recorded cwd and day."""
+    cwd = day = ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                day = day or str(entry.get("timestamp") or "")[:10]
+                cwd = cwd or str(entry.get("cwd") or "")
+                if cwd and day:
+                    break
+    except OSError:
+        pass
+    return cwd, day
+
+
+def session_files(project_root: str | Path) -> list[Path]:
+    """The project's sessions: every transcript started in the project or a folder
+    inside it (a subdirectory, a worktree). The harness's folder name is lossy --
+    '/' and '-' both become '-', so `app/x` and `app-x` share it -- so the session's
+    first recorded cwd decides, not the name."""
+    root = str(Path(project_root).expanduser().resolve())
+    own = transcripts_dir(root)
+    try:
+        folders = [f for f in own.parent.iterdir()
+                   if f.is_dir() and (f.name == own.name or f.name.startswith(own.name + "-"))]
+    except OSError:
+        return []
+    return sorted(path for folder in folders for path in folder.glob("*.jsonl")
+                  if _inside(_start(path)[0] or (root if path.parent == own else ""), root))
+
+
+def outside_sessions(project_root: str | Path, since: str = "") -> list[Path]:
+    """Sessions started in a folder above the project whose cwd later moved into
+    it: they worked here, but the project's own hooks never loaded for them."""
+    root = str(Path(project_root).expanduser().resolve())
+    marker = json.dumps(root)[:-1]
+    found = []
+    for parent in Path(root).parents:
+        for path in sorted(transcripts_dir(parent).glob("*.jsonl")):
+            cwd, day = _start(path)
+            if _inside(cwd, root) or (since and day < since):
+                continue
+            try:
+                with open(path, encoding="utf-8", errors="replace") as handle:
+                    if any(marker in line and _inside(str(json.loads(line).get("cwd") or ""), root)
+                           for line in handle):
+                        found.append(path)
+            except (OSError, ValueError, AttributeError):
+                continue
+    return found
 
 
 def _bash_source(command: str, declared) -> str:
@@ -164,6 +227,8 @@ def report(project_root: str | Path, *, transcripts: str | Path | None = None, s
 
     root = Path(project_root).expanduser().resolve()
     folder = Path(transcripts) if transcripts else transcripts_dir(root)
+    files = sorted(folder.glob("*.jsonl")) if transcripts else session_files(root)
+    outside = None if transcripts else len(outside_sessions(root, since))
     try:
         declared = capabilities.load(root)
     except Exception:  # noqa: BLE001 - without a registry every Bash call is raw
@@ -171,7 +236,7 @@ def report(project_root: str | Path, *, transcripts: str | Path | None = None, s
     resident, entered = collections.Counter(), collections.Counter()
     per_session_entered: dict[str, list[float]] = collections.defaultdict(list)
     sessions = calls_total = reads_total = base_total = 0
-    for path in sorted(folder.glob("*.jsonl")):
+    for path in files:
         items, boundaries, calls, reads, first, day = _session(path, declared)
         if calls < 2 or (since and day < since):
             continue
@@ -196,10 +261,12 @@ def report(project_root: str | Path, *, transcripts: str | Path | None = None, s
     return {"transcripts": str(folder), "since": since or None, "sessions": sessions, "calls": calls_total,
             "cache_reads": reads_total, "base_tokens": base_total,
             "explained": round(explained / reads_total, 3) if reads_total else None, "sources": rows,
+            "outside_sessions": outside,
             # Residency is attributed from characters at CHARS_PER_TOKEN; the cache
             # reads are the harness's own count (L4).
             "provenance": {"sessions": honest.MEASURED, "calls": honest.MEASURED,
-                           "cache_reads": honest.MEASURED, "base_tokens": honest.DERIVED,
+                           "cache_reads": honest.MEASURED, "outside_sessions": honest.MEASURED,
+                           "base_tokens": honest.DERIVED,
                            "explained": honest.DERIVED, "sources[].resident_tokens": honest.DERIVED,
                            "sources[].entered_tokens": honest.DERIVED, "sources[].share": honest.DERIVED,
                            "sources[].sessions_with_source": honest.MEASURED,
@@ -228,9 +295,14 @@ def _source_row(source: str, resident_value: float, entered_value: float, explai
 
 
 def render(data: dict, limit: int = 15) -> str:
+    outside = data.get("outside_sessions")
+    note = (f"{outside} session(s) started in a folder above this project also worked in it: they are not "
+            "counted here, and this project's EOS hooks did not run for them. Start sessions in the project."
+            if outside else "")
     if not data["sessions"]:
-        return f"No main sessions with two or more model calls in {data['transcripts']}."
-    lines = [f"{data['sessions']} session(s), {data['calls']} model calls since {data['since'] or 'the start'}; "
+        return "\n".join(filter(None, [f"No main sessions with two or more model calls in {data['transcripts']}.",
+                                       note]))
+    lines = [note, f"{data['sessions']} session(s), {data['calls']} model calls since {data['since'] or 'the start'}; "
              f"cache reads {data['cache_reads'] / 1e6:.1f}M tokens (measured), this table explains "
              f"~{data['explained']:.0%} of them; ~ marks what is estimated from characters"
              if data["explained"] is not None else "",

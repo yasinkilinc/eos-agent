@@ -103,6 +103,8 @@ class JavaPlugin(LanguagePlugin):
         file_sem.calls = parsed.calls
         file_sem.thrown = parsed.thrown
         file_sem.codes = parsed.codes
+        file_sem.constants = parsed.constants
+        file_sem.constant_uses = parsed.constant_uses
 
         for symbol in parsed.symbols:
             if symbol.kind == "method":

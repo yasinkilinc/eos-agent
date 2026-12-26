@@ -380,7 +380,7 @@ The measurements and the ways tried:
 | `eos impact <path> <file> [--depth N] [--include facts\|coverage\|history]` | What a file reaches and what reaches it, to N hops |
 | `eos why <path> [file] [--predicate P] [--format json]` | Provenance of a file's facts, and which detectors found nothing |
 | `eos rules <path> [--untested] [--format json]` | Behaviour codes this project throws, and which no test names |
-| `eos trace <path> <file> [--depth N]` | What an entry point serves and reaches, and what is wired at run time |
+| `eos trace <path> <file> [--depth N]` | What an entry point serves and reaches, the constants it names with their values, and what is wired at run time |
 | `eos ask <path> [question] [arg]` | Run a question this project's index extensions provide; omit the name to list them |
 | `eos draft-test <path> <code> [--write]` | Draft a test for a behaviour code the suite does not assert |
 | `eos verify <path> <code> --outcome … --command …` | Record what an adapter ran, and what happened |
@@ -403,7 +403,7 @@ The measurements and the ways tried:
 | `eos why-did <path> <run \| work item \| ticket> [--grep WORDS]` | The decisions of a run, work item or ticket and the evidence behind each |
 | `eos gate check\|mode <path> ...` | Ask the ledger whether an action is backed by evidence, as JSON for a hook (ADR-038) |
 | `eos report <path> [--since TIME] [--format text\|json]` | Since a time: runs proven done, parked work, questions for the user |
-| `eos consolidate <path> [--since TIME] [--accept ID]` | What needs attention in memory: failing and unrun procedures, lint, notes that read alike, stale notes and work (changes nothing) |
+| `eos consolidate <path> [--since TIME] [--refusals] [--accept ID]` | What needs attention in memory: failing and unrun procedures, lint, notes that read alike, stale notes and work, calls refused again and again (changes nothing) |
 | `eos cite <path> [--output FILE]` | References and quotes in an answer that cannot be right: a missing file, a line past the end, a quote not at the lines it cites |
 | `eos ai update <path> [--no-agents-md] [--surface cli\|mcp\|both] [--claude files\|plugin]` | Refresh the AI integration surfaces for the current EOS version |
 | `eos capabilities <path> [--for "<task>"] [--command "<cmd>"] [--status <name>]` | The wrappers this project offers instead of raw commands, the ones a task calls for, which one covers a command line, or where one stands (truth ladder and health) |

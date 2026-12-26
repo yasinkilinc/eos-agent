@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import re
 
-from core.knowledge.semantic import Annotation, Call, Field, Symbol, Thrown, TypeRef
+from core.knowledge.semantic import Annotation, Call, Constant, Field, Symbol, Thrown, TypeRef
+from core.plugins import constants
 from core.plugins.java.lexer import Source, lex
 
 _PACKAGE = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.MULTILINE)
@@ -67,6 +68,9 @@ class JavaStructure:
         self.calls: list[Call] = []
         self.thrown: list[Thrown] = []
         self.codes: list[str] = []
+        self.constants: list[Constant] = []
+        self.constant_uses: list[str] = []
+        self.declared_at: set[int] = set()     # offsets of the constants' own names
 
 
 def parse(text: str) -> JavaStructure:
@@ -86,6 +90,7 @@ def parse(text: str) -> JavaStructure:
 
     _walk(out, masked)
     _read_codes(out)
+    out.constant_uses = constants.uses(masked, out.declared_at)
     return out
 
 
@@ -456,10 +461,18 @@ def _read_statement(out: JavaStructure, head: str, offset: int, stack: list[_Sco
         if match is not None:
             type_name = match.group("type").split("<")[0].strip().rstrip("[]").strip()
             simple = type_name.rsplit(".", 1)[-1]
-            line = out.source.line_of(offset + match.start("name"))
+            at = offset + head.split("=", 1)[0].rindex(match.group("name"))
+            line = out.source.line_of(at)
+            modifiers = match.group("mods").split()
+            if "=" in head and constants.NAME.fullmatch(match.group("name")) and (
+                    {"static", "final"} <= set(modifiers) or _in_interface(stack)):
+                written = out.source.text[offset + head.index("=") + 1:offset + len(head)]
+                out.constants.append(Constant(name=match.group("name"), owner=owner, line=line,
+                                              value=constants.value(match.group("name"), written)))
+                out.declared_at.add(at)
             out.fields.append(Field(
                 name=match.group("name"), type=simple, owner=owner, line=line,
-                modifiers=sorted(word for word in match.group("mods").split() if word in _MODIFIERS),
+                modifiers=sorted(word for word in modifiers if word in _MODIFIERS),
                 annotations=[a.name for a in pending],
             ))
             out.type_refs.append(TypeRef(name=simple, relation="field", line=line, owner=owner))
@@ -492,6 +505,11 @@ def _enclosing_type(stack: list[_Scope]) -> str | None:
         if scope.kind in _TYPE_KINDS:
             return scope.name
     return None
+
+
+def _in_interface(stack: list[_Scope]) -> bool:
+    """Whether the innermost type is an interface: its fields are constants unmarked."""
+    return next((s.kind == "interface" for s in reversed(stack) if s.kind in _TYPE_KINDS), False)
 
 
 def _close(out: JavaStructure, scope: _Scope, at: int) -> None:
