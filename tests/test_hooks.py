@@ -1397,3 +1397,73 @@ def test_in_auto_mode_no_model_is_routed(project, monkeypatch, capsys):
     call = _payload(project, tool_name="Agent", permission_mode="auto",
                     tool_input={"prompt": "design the service boundary for billing", "subagent_type": ""})
     assert _hook(monkeypatch, capsys, "pre-agent", call).out == ""
+
+
+# --- auto mode with a plugin whose SubagentStart hook is waited for (ADR-030) ---------
+
+
+def _agent_call(project, call_id, prompt, kind="Explore"):
+    return _payload(project, tool_name="Agent", permission_mode="auto", tool_use_id=call_id,
+                    tool_input={"prompt": prompt, "subagent_type": kind})
+
+
+def _started(monkeypatch, capsys, project, agent_id, kind="Explore"):
+    out = _hook(monkeypatch, capsys, "subagent-start",
+                _payload(project, agent_id=agent_id, agent_type=kind)).out
+    return _decision(out)["additionalContext"] if out else ""
+
+
+@pytest.fixture
+def waited(project, monkeypatch):
+    monkeypatch.setenv("EOS_SUBAGENT_START", "sync")
+    _hooks_config(project, 'handoff_tokens = 400\nsubagent_suffix = "Final report in Turkish."\n')
+    return _open_run(project)
+
+
+def test_in_auto_mode_the_subagent_gets_the_lines_when_it_starts(project, waited, monkeypatch, capsys):
+    call = _agent_call(project, "t1", "check the tracker ticket for the release")
+    assert _hook(monkeypatch, capsys, "pre-agent", call).out == ""
+    text = _started(monkeypatch, capsys, project, "a1")
+    assert "Final report in Turkish." in text and "EOS handoff" in text and waited.id in text
+    assert _started(monkeypatch, capsys, project, "a2") == ""      # handed over once
+
+
+def test_an_untyped_call_starts_as_general_purpose(project, waited, monkeypatch, capsys):
+    _hook(monkeypatch, capsys, "pre-agent", _agent_call(project, "t1", "check the tracker ticket", kind=""))
+    assert "EOS handoff" in _started(monkeypatch, capsys, project, "a1", kind="general-purpose")
+
+
+def test_agents_of_one_type_started_together_get_no_other_ones_handoff(project, waited, monkeypatch, capsys):
+    """SubagentStart names the type, not the call: which of two is starting cannot
+    be told, so each is told how to ask for its own."""
+    monkeypatch.setattr("core.brief.for_subagent", lambda root, task, **_: f"{hooks.HANDOFF_HEADER}:\n- known here: {task}")
+    for call_id, prompt in (("t1", "alpha"), ("t2", "beta")):
+        assert _hook(monkeypatch, capsys, "pre-agent", _agent_call(project, call_id, prompt)).out == ""
+    for agent_id in ("a1", "a2"):
+        text = _started(monkeypatch, capsys, project, agent_id)
+        assert "alpha" not in text and "beta" not in text
+        assert "Final report in Turkish." in text and "eos brief --for-subagent --task" in text
+
+
+def test_a_call_that_needs_no_lines_still_counts_as_started(project, waited, monkeypatch, capsys):
+    """A refused call leaves its lines behind; the next agent of the type must not get them."""
+    monkeypatch.setattr("core.brief.for_subagent", lambda root, task, **_: f"{hooks.HANDOFF_HEADER}:\n- known here: {task}")
+    _hook(monkeypatch, capsys, "pre-agent", _agent_call(project, "t1", "alpha"))
+    ready = f"beta\n\nFinal report in Turkish.\n\n{hooks.HANDOFF_HEADER}: own"
+    _hook(monkeypatch, capsys, "pre-agent", _agent_call(project, "t2", ready))
+    assert "alpha" not in _started(monkeypatch, capsys, project, "a1")
+
+
+def test_lines_left_by_a_call_that_never_ran_expire(project, waited, monkeypatch, capsys):
+    _hook(monkeypatch, capsys, "pre-agent", _agent_call(project, "t1", "check the tracker ticket"))
+    now = hooks.time.time()
+    monkeypatch.setattr(hooks.time, "time", lambda: now + hooks.HANDOVER_SECONDS + 1)
+    assert _started(monkeypatch, capsys, project, "a1") == ""
+
+
+def test_the_plugin_waits_for_the_subagent_start_hook_and_says_so():
+    """An async hook's context reaches the parent session, not the subagent."""
+    plugin = Path(hooks.__file__).resolve().parents[1] / "plugin" / "hooks"
+    entry = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))["hooks"]["SubagentStart"][0]["hooks"][0]
+    assert "async" not in entry
+    assert "EOS_SUBAGENT_START=sync" in (plugin / "eos-hook").read_text(encoding="utf-8")

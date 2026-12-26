@@ -65,3 +65,20 @@ The Stop hook checks the main session's final answer (`last_assistant_message`,
 which the harness hands Stop as it does SubagentStop) the same way: a missing
 absolute path or a line past the end stops the turn once per set of problems,
 under the same `[hooks] cite_check`. Quotes stay out of the hook, as for subagents.
+
+## Addendum: auto mode (2.10.4, 2.15.1)
+
+Claude Code's auto mode reviews a call before the PreToolUse hooks and refuses one a hook
+changed, so the prompt cannot be rewritten there. 2.10.3 gave the lines as SubagentStart
+context instead; they reached the parent, and 2.10.4 refused the call once, naming the lines
+its prompt had to end with. The cause was the plugin's own registration: `SubagentStart` was
+`async`. Measured on Claude Code 2.1.358 in auto mode: the context of a hook that is waited
+for reaches a foreground and a background subagent and not the parent, and the same hook
+registered `async` reaches the parent and not the subagent.
+
+From 2.15.1 the hook is waited for. `pre-agent` notes the lines in the session's state file
+and passes the call; `subagent-start` hands them over. The event carries the agent's type, not
+its call: when calls of one type wait with different lines, each agent gets the suffix and the
+`eos brief --for-subagent` command instead of a handoff that may be another's. Notes older
+than 5 minutes are ignored. The program and the plugin are updated apart, so `eos-hook` sets
+`EOS_SUBAGENT_START=sync`; without it the 2.10.4 refusal stays.

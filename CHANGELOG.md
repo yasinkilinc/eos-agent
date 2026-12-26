@@ -2,6 +2,19 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.15.1
+
+- **In auto mode a subagent call is no longer sent back.** Since 2.10.4 every call without the
+  suffix or handoff was refused once and sent again. The subagent now gets those lines as
+  `SubagentStart` context when it starts, and the call passes the first time. 2.10.3 had tried
+  this and the context reached the parent: the plugin had registered that hook `async`. It is
+  now waited for.
+- **Subagents of one type that start together** get the suffix and the command that prints their
+  own handoff, when their lines differ: the event names the type, not the call. Lines of a call
+  that never started expire after 5 minutes.
+- **It needs the 2.15.1 plugin as well as the 2.15.1 program.** With an older plugin auto mode
+  works as in 2.15.0.
+
 ## What changed in 2.15.0
 
 - **EOS indexes constants with their values.** `static final` fields and interface fields in

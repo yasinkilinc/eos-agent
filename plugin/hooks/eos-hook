@@ -49,6 +49,10 @@ if [ -n "${CLAUDE_PLUGIN_DATA-}" ] && [ -z "${EOS_HOOK_STATE_DIR-}" ]; then
   EOS_HOOK_STATE_DIR="$CLAUDE_PLUGIN_DATA/hooks"
   export EOS_HOOK_STATE_DIR
 fi
+# This plugin's SubagentStart hook is not async, so its context reaches the
+# subagent; the engine is updated apart from the plugin and asks.
+EOS_SUBAGENT_START=sync
+export EOS_SUBAGENT_START
 if command -v eos >/dev/null 2>&1; then
   eos hook "$event" --agent claude 2>/dev/null
   exit 0

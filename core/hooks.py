@@ -2298,15 +2298,17 @@ def _post_tool_failure(root: Path, hook: Hook, cfg: dict, agent: str | None) -> 
 
 
 def _subagent_start(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
+    lines = _handover(hook, cfg)
+    answer = _context("SubagentStart", lines) if lines else ""
     if not (cfg["subagents"] and cfg["capture"]) or not hook.agent_id:
-        return ""
+        return answer
     run = _open_run(root, hook.session)
     _note_state(hook.session, subagent=hook.agent_type or "?", started=hook.agent_id)
     if run is not None:
         parent = dataclasses.replace(hook, agent_type="")  # the parent starts it
         _record(root, parent, run, kind="called", tool="subagent", target=hook.agent_type or None,
                 ref=f"agent:{hook.agent_id}", tool_use_id=f"start:{hook.agent_id}")
-    return ""
+    return answer
 
 
 def _subagent_stop(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
@@ -2452,6 +2454,41 @@ def _sweep_inject_state() -> None:
 # already has one.
 HANDOFF_HEADER = "EOS handoff (this project's knowledge for your task)"
 
+# How long lines noted for a subagent wait for it to start: a call that never
+# ran must not leave them to a later agent.
+HANDOVER_SECONDS = 300
+
+
+def _waits_for_subagent_start() -> bool:
+    """Whether the plugin's SubagentStart hook is waited for (its eos-hook says so).
+
+    An async hook's context reaches the parent session, and the engine is
+    updated apart from the plugin: an older plugin still registers it async."""
+    return os.environ.get("EOS_SUBAGENT_START") == "sync"
+
+
+def _handover(hook: Hook, cfg: dict) -> str:
+    """The lines `_pre_agent` noted for the subagent that is starting now.
+
+    SubagentStart names the agent's type, not its call. When calls of one type
+    wait with different lines, which one is starting cannot be told: each gets
+    only what holds for all of them and the command that prints its own."""
+    kind = hook.agent_type or "general-purpose"
+    lines = _state(hook.session)
+    taken = {line["handover_taken"] for line in lines if "handover_taken" in line}
+    shared = {call for line in lines for call in line.get("handover_shared", ())}
+    waiting = [line for line in lines if "handover" in line and line.get("kind") == kind
+               and line["handover"] not in taken and time.time() - line.get("at", 0) <= HANDOVER_SECONDS]
+    if not waiting:
+        return ""
+    _note_state(hook.session, handover_taken=waiting[0]["handover"])
+    if len({line["text"] for line in waiting}) == 1 and waiting[0]["handover"] not in shared:
+        return waiting[0]["text"]
+    _note_state(hook.session, handover_shared=[line["handover"] for line in waiting])
+    ask = ('EOS: what this project knows about your task: run `eos brief --for-subagent --task "<your task>"`.'
+           if cfg["handoff_tokens"] else "")
+    return "\n\n".join(part for part in (cfg["subagent_suffix"].strip(), ask) if part)
+
 
 def _pre_agent(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
     """A subagent call: route it (ADR-025) and, when configured, hand it what
@@ -2463,9 +2500,10 @@ def _pre_agent(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
     if hook.tool not in SUBAGENT_TOOLS:
         return ""
     # Claude Code's auto mode reviews the call before this hook and refuses one a
-    # hook changed, and a background subagent's SubagentStart context reaches the
-    # parent, not the subagent. There no model is routed and a call that lacks the
-    # suffix or handoff is refused unchanged, naming the lines its prompt must end
+    # hook changed. There no model is routed, and the suffix and handoff are given
+    # to the subagent when it starts (`_handover`). Under a plugin whose
+    # SubagentStart hook is async that context would reach the parent, so a call
+    # that lacks them is refused unchanged, naming the lines its prompt must end
     # with; the parent sends it again and auto mode reviews what will run.
     auto = hook.permission_mode == "auto" and not hook.host
     updated = {}
@@ -2493,6 +2531,12 @@ def _pre_agent(root: Path, hook: Hook, cfg: dict, agent: str | None) -> str:
     joined = "\n\n".join(part for part in parts if part)
     if auto:
         added = "\n\n".join(part for part in parts[1:] if part)
+        if _waits_for_subagent_start():
+            # Noted without lines too: that agent must not get another call's.
+            if cfg["handoff_tokens"] or suffix:
+                _note_state(hook.session, handover=hook.tool_use_id, kind=hook.subagent_kind or "general-purpose",
+                            at=time.time(), text=added)
+            return ""
         if not added:
             return ""
         reason = ("EOS: auto mode refuses a call a hook changed. Send this call again, unchanged except that its "

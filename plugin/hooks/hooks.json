@@ -99,8 +99,7 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/eos-hook\" subagent-start",
-            "timeout": 5,
-            "async": true
+            "timeout": 5
           }
         ]
       }
