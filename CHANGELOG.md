@@ -2,7 +2,7 @@
 
 Every EOS release, newest first.
 
-## Unreleased
+## What changed in 2.15.2
 
 - **A watcher no longer holds back compaction past `step_compact_max_tokens`.** A
   `monitor` task that followed something for an hour blocked it for the whole hour.
