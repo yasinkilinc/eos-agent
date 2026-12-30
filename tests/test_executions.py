@@ -510,6 +510,32 @@ def test_a_finished_run_says_whether_its_changes_were_checked(tmp_path, monkeypa
     assert "verified 1, claimed 1, nothing to verify 1" in stats and "verified rate 50%" in stats
 
 
+def test_the_stats_say_why_an_ok_run_is_not_verified(tmp_path, monkeypatch):
+    import subprocess
+    from core import executions
+
+    monkeypatch.setenv("EOS_STATE_DIR", str(tmp_path / "state"))
+    root, eos = _verified_project(tmp_path)
+
+    def run(name, *events):
+        started = executions.start(root, name, session=name)
+        for kind, ref in events:
+            executions.event(root, started.id, kind=kind, ref=ref, tool="verify" if kind == "verified" else None)
+        return executions.finish(root, started.id, outcome="ok")
+
+    changed, passed = ("changed", "src/a.py"), ("verified", "code")
+    gap = lambda record: executions.verification_gap(root, record)  # noqa: E731
+    assert gap(run("a", changed, passed)) is None
+    assert gap(run("b", changed)) == "its check never ran"
+    assert gap(run("c", passed, changed)) == "changed again after its check"
+    assert gap(run("d", ("changed", "docs/x.md"), ("changed", "docs/y.md"))) == "changed only files in no scope"
+    assert gap(run("e")) == "changed nothing, followed no procedure"
+
+    stats = subprocess.run(eos + ["run", "list", str(root), "--stats"], capture_output=True, text=True).stdout
+    assert "1  its check never ran" in stats and "1  changed only files in no scope" in stats
+    assert "docs (1 run)" in stats
+
+
 def test_finish_works_when_the_scopes_file_is_broken(tmp_path, monkeypatch):
     from core import executions
 

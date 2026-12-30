@@ -504,6 +504,32 @@ def outcome_source(project_root: str | Path, record: Record | None) -> tuple[str
     return ("claimed" if left else "verified"), left
 
 
+def unscoped_changes(project_root: str | Path, record: Record) -> list[str]:
+    """The files the run changed that no verify scope covers, notes EOS wrote left out."""
+    from core import verify
+
+    scopes = verify.load(project_root)
+    refs = {e.ref for e in record.events if e.kind == "changed" and e.ref and not is_memory_write(e)}
+    return sorted(ref for ref in refs if not scopes or verify.instance(scopes, project_root, ref) is None)
+
+
+def verification_gap(project_root: str | Path, record: Record) -> str | None:
+    """Why a finished ok run is not verified, from its events and today's scopes; None when it is."""
+    if record.outcome_source == "verified":
+        return None
+    source, left = outcome_source(project_root, record)
+    if record.outcome_source != source:
+        return f"judged under other scopes; today {source or 'nothing to verify'}"
+    if any(item.startswith("success: ") for item in left):
+        return "its procedure's Success check never ran"
+    if left:
+        passed = {e.ref for e in record.events if e.kind == "verified" and e.tool == "verify"}
+        return "changed again after its check" if set(left) <= passed else "its check never ran"
+    if unscoped_changes(project_root, record):
+        return "changed only files in no scope"
+    return "its procedure names no check" if record.procedure else "changed nothing, followed no procedure"
+
+
 def _success_source(project_root: str | Path, record: Record) -> tuple[str | None, list[str]]:
     """A run that changed no scoped file, by its procedure's `## Success` checks:
     verified when each tool they name ran with exit 0, claimed otherwise

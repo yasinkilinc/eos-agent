@@ -171,6 +171,31 @@ def cmd_run_finish(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_gaps(root, done) -> None:
+    """Why the ok runs are not verified, and the folders their changes sit in without a scope."""
+    from collections import Counter
+
+    from core import executions
+
+    gaps: Counter = Counter()
+    folders: Counter = Counter()
+    for record in done:
+        gap = executions.verification_gap(root, record)
+        if gap is None:
+            continue
+        gaps[gap] += 1
+        if gap == "changed only files in no scope":
+            folders.update({ref.rsplit("/", 1)[0] if "/" in ref else "." for ref in
+                            executions.unscoped_changes(root, record)})
+    if gaps:
+        print("not verified, by reason:")
+    for gap, count in gaps.most_common():
+        print(f"  {count:>4}  {gap}")
+    if folders:
+        print("folders in no scope: " + ", ".join(
+            f"{name} ({count} run{'s' if count > 1 else ''})" for name, count in folders.most_common(8)))
+
+
 def cmd_run_list(args: argparse.Namespace) -> int:
     from core import executions
 
@@ -194,6 +219,7 @@ def cmd_run_list(args: argparse.Namespace) -> int:
         rate = f"{verified / (verified + claimed):.0%}" if verified + claimed else "n/a"
         print(f"ok runs {len(done)}: verified {verified}, claimed {claimed}, "
               f"nothing to verify {len(done) - verified - claimed}; verified rate {rate}")
+        _print_gaps(args.path, done)
         return 0
     found = found[-args.limit:] if args.limit else found
     if args.format == "json":
