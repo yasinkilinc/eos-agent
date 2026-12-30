@@ -210,6 +210,56 @@ def test_a_running_background_task_waits(project, session):
     assert session.due() == ""
 
 
+# The entries Claude Code 2.1.358 sent in a recorded Stop payload.
+MONITOR = {"id": "m1", "type": "monitor", "status": "running", "description": "follow",
+           "command": "sleep 40"}
+SHELL = {"id": "b1", "type": "shell", "status": "running", "description": "build",
+         "command": "sleep 35"}
+
+
+def test_a_watcher_does_not_hold_compaction_past_the_hard_limit(project, session):
+    _hooks_config(project, LIMITS)
+    session.prompt()
+    session.stop(160_000, background_tasks=[MONITOR])
+    assert "instructions" in session.due()
+
+
+def test_a_watcher_still_holds_a_finished_step_under_the_hard_limit(project, session):
+    _hooks_config(project, LIMITS)
+    session.prompt()
+    session.bash()
+    session.stop(120_000, background_tasks=[MONITOR])
+    assert session.due() == ""
+    assert {"compact_due": None, "refused": "background"} in hooks._state("s1")
+
+
+@pytest.mark.parametrize("other", [SHELL, {"id": "a1", "type": "subagent"}, {"id": "x"}])
+def test_other_work_beside_a_watcher_holds_past_the_hard_limit(project, session, other):
+    _hooks_config(project, LIMITS)
+    session.prompt()
+    session.stop(160_000, background_tasks=[MONITOR, other])
+    assert session.due() == ""
+    assert {"compact_due": None, "refused": "background"} in hooks._state("s1")
+
+
+def test_a_refusal_is_recorded_as_one_word(project, session):
+    _hooks_config(project, LIMITS)
+    session.prompt()
+    session.stop(160_000, last_assistant_message="Shall I push it?")
+    assert hooks._state("s1")[-1].keys() - {"at", "ts"} == {"compact_due", "refused"}
+    assert hooks._state("s1")[-1]["refused"] == "question"
+    session.stop(90_000, last_assistant_message="Shall I push it?")
+    assert "refused" not in hooks._state("s1")[-1]
+
+
+def test_a_blocked_stop_past_a_limit_records_it(project, session):
+    _hooks_config(project, LIMITS)
+    session.prompt()
+    executions.start(project, "a run", session="s1")
+    assert json.loads(session.stop(160_000))["decision"] == "block"
+    assert {"compact_due": None, "refused": "blocked"} in hooks._state("s1")
+
+
 def test_a_plan_mode_turn_asks_for_nothing(project, session):
     _hooks_config(project, LIMITS)
     session.prompt()

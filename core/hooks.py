@@ -259,7 +259,8 @@ class Hook:
     effort: str = ""
     transcript: str = ""
     stop_active: bool = False
-    background: bool = False  # stop: a background task is still running
+    background: bool = False  # stop: background work is still running
+    watching: bool = False  # stop: what still runs in the background only watches
     compact_summary: str = ""
     compact_instructions: str = ""  # pre-compact: the text after `/compact`
     accepts: str = ""         # compact-due: "card" from a plugin module that asks for one
@@ -301,6 +302,11 @@ class Hook:
         return self.agent_id or "main"
 
 
+def _is_watcher(task) -> bool:
+    """A Stop payload's `background_tasks` entry that only follows something."""
+    return isinstance(task, dict) and task.get("type") == "monitor"
+
+
 def normalize(payload: dict) -> Hook:
     """A harness's hook payload, in the engine's terms.
 
@@ -317,6 +323,8 @@ def normalize(payload: dict) -> Hook:
                 return str(value)
         return ""
 
+    tasks = payload.get("background_tasks")
+    tasks = tasks if isinstance(tasks, list) else []
     tool_input = payload.get("tool_input", payload.get("arguments", {}))
     if isinstance(tool_input, str):
         try:
@@ -342,7 +350,8 @@ def normalize(payload: dict) -> Hook:
         error_type=text("error_type", "error"), prompt=text("prompt", "user_input"),
         effort=str(effort.get("level") or "") if isinstance(effort, dict) else "",
         transcript=text("transcript_path"), stop_active=bool(payload.get("stop_hook_active")),
-        background=isinstance(payload.get("background_tasks"), list) and bool(payload["background_tasks"]),
+        background=any(not _is_watcher(task) for task in tasks),
+        watching=bool(tasks) and all(_is_watcher(task) for task in tasks),
         compact_summary=text("compact_summary"), compact_instructions=text("custom_instructions"),
         accepts=text("accepts"),
         tool_response=payload.get("tool_response"),
@@ -1273,18 +1282,23 @@ def _note_step(hook: Hook, cfg: dict) -> None:
 
 
 def _note_compact_due(hook: Hook, cfg: dict, blocked: bool) -> None:
-    """Record whether the turn ending now is worth a compaction. Written at every
-    stop: the newest line replaces an earlier request nobody took."""
+    """Record whether the turn ending now is worth a compaction, and past a
+    threshold why not. Written at every stop: the newest line replaces an earlier
+    request nobody took."""
     if not _step_compaction(hook, cfg):
         return
     tokens, why = None, ""
-    if not blocked:
-        try:
-            tokens, why = _compact_decision(hook, cfg)
-        except Exception:  # noqa: BLE001 - cannot tell, ask for nothing
-            pass
-    request = {"compact_due": tokens, "why": why} if why else {"compact_due": None}
-    if why and cfg["compact_card"]:
+    try:
+        tokens, why = _compact_decision(hook, cfg)
+    except Exception:  # noqa: BLE001 - cannot tell, ask for nothing
+        pass
+    if blocked and why:
+        why = "blocked"
+    due = why in COMPACT_INSTRUCTIONS
+    request = {"compact_due": tokens, "why": why} if due else {"compact_due": None}
+    if why and not due:
+        request["refused"] = why
+    if due and cfg["compact_card"]:
         request["transcript"] = hook.transcript  # the module's own calls do not carry it
     _note_state(hook.session, **request)
 
@@ -1305,7 +1319,7 @@ def _compact_decision(hook: Hook, cfg: dict) -> tuple[int | None, str]:
     tokens = _context_tokens(hook.transcript)
     return tokens, step_compact.decide(
         tokens=tokens, step_done=step_done, message=hook.last_message, background=hook.background,
-        plan_mode=hook.permission_mode == "plan",
+        watching=hook.watching, plan_mode=hook.permission_mode == "plan",
         attended=os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") != "0", last_request=last_request,
         soft=cfg["step_compact_tokens"], hard=cfg["step_compact_max_tokens"])
 

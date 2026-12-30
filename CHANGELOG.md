@@ -2,6 +2,14 @@
 
 Every EOS release, newest first.
 
+## Unreleased
+
+- **A watcher no longer holds back compaction past `step_compact_max_tokens`.** A
+  `monitor` task that followed something for an hour blocked it for the whole hour.
+  Other background work still holds it.
+- **A refused compaction says why.** Past a limit, the session state records
+  `refused`: `background`, `plan`, `unattended`, `retry`, `question` or `blocked`.
+
 ## What changed in 2.15.1
 
 - **In auto mode a subagent call is no longer sent back.** Since 2.10.4 every call without the

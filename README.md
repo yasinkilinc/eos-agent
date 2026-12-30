@@ -313,7 +313,8 @@ has no such condition, so keep it well above the largest.
 It does not compact:
 
 - on Devin, in a subagent, in plan mode, or in an unattended run (`claude -p`);
-- while background tasks run;
+- while background tasks run. Past `step_compact_max_tokens`, a watcher (a
+  `monitor` task) holds nothing; a shell, a subagent and any other task still do;
 - when the answer's last paragraph asks a question;
 - when a `stop` check blocks the turn: the turn goes on, and its next stop is judged
   as usual and may compact;

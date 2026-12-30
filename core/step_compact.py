@@ -113,19 +113,32 @@ def decide(
     last_request: int | None,
     soft: int,
     hard: int,
+    watching: bool = False,
 ) -> str:
-    """Why to compact now, "step" or "size", or "" to leave the session alone.
+    """Why to compact now, "step" or "size"; past a threshold but refused, the
+    word for why: "background", "plan", "unattended", "retry" or "question";
+    below every threshold, "".
 
     `tokens` is the context size, `last_request` its size at the last request no
-    compaction followed. A threshold of 0 is off."""
-    if tokens is None or background or plan_mode or not attended:
+    compaction followed. A threshold of 0 is off. `background`: work is still
+    running; `watching`: only watchers are, which hold nothing past `hard`."""
+    if tokens is None:
         return ""
-    if last_request is not None and tokens - last_request < RETRY_GROWTH:
-        return ""
-    if asks_user(message):
-        return ""
+    over_hard = bool(hard) and tokens > hard
     if step_done and soft and tokens > soft:
-        return "step"
-    if hard and tokens > hard:
-        return "size"
-    return ""
+        why = "step"
+    elif over_hard:
+        why = "size"
+    else:
+        return ""
+    if background or (watching and not over_hard):
+        return "background"
+    if plan_mode:
+        return "plan"
+    if not attended:
+        return "unattended"
+    if last_request is not None and tokens - last_request < RETRY_GROWTH:
+        return "retry"
+    if asks_user(message):
+        return "question"
+    return why

@@ -46,7 +46,7 @@ applies.
   step or not.
 - Both are 0 (off) by default.
 - Nothing is asked when the answer's last paragraph holds a question, background
-  tasks are running, the session is in plan mode or unattended
+  work is running (past the hard limit a `monitor` task does not count), the session is in plan mode or unattended
   (`CLAUDE_CODE_SESSION_ATTENDED=0`), or in a subagent or on Devin. After a
   request that no compaction followed, the next one waits for a compaction or
   30,000 more tokens.
@@ -68,6 +68,10 @@ What the trial on the harness showed:
   sent during the compaction is queued and answered after it.
 - One-shot runs (`claude -p`) carry `CLAUDE_CODE_SESSION_ATTENDED=0` and never
   compact.
+
+A refusal past a limit is recorded in the session state as one word,
+`refused`, beside `compact_due` and `compact_taken`. The entry types come from
+a Stop payload of Claude Code 2.1.358: `monitor`, `shell`.
 
 ## Consequences
 
