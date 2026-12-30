@@ -15,6 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from core import telemetry
 from core.context import budget
 
@@ -364,3 +366,20 @@ def test_a_query_that_had_to_rebuild_the_index_says_so(tmp_path):
     assert _run(["query", str(root), "SELECT 1"]).returncode == 0
     stale = [e for e in telemetry.load(root) if e["command"] == "query"][-1]
     assert stale["rebuilt"] is True, stale
+
+
+@pytest.mark.parametrize("command", ["run", "work"])
+def test_a_listing_filter_is_not_the_calling_session(tmp_path, command):
+    import os
+
+    (tmp_path / ".eos").mkdir()
+    (tmp_path / ".eos" / "config.toml").write_text("[telemetry]\nenabled = true\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k not in ("EOS_SESSION", "CLAUDE_CODE_SESSION_ID")}
+    argv = [*EOS, command, "list", str(tmp_path), "--session", "asked-about"]
+
+    subprocess.run(argv, env=env, capture_output=True, text=True, check=True)
+    subprocess.run(argv, env={**env, "EOS_SESSION": "caller"}, capture_output=True, text=True, check=True)
+
+    nobody, caller = telemetry.load(tmp_path)
+    assert (nobody["session"], nobody["session_from"]) == (None, None)
+    assert (caller["session"], caller["session_from"]) == ("caller", "EOS_SESSION")

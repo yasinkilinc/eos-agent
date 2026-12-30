@@ -52,14 +52,18 @@ def report(project_root: str | Path, *, since: str = "") -> dict:
             continue
         entry = row(str(session))
         seen(entry, call.get("at"))
-        eos = entry["eos"] or {"calls": 0, "chars": 0, "tokens": 0, "by_command": {}}
+        eos = entry["eos"] or {"calls": 0, "chars": 0, "tokens": 0, "unknown_delivery_tokens": 0,
+                               "by_command": {}}
         tokens = _int(call.get("tokens"))
         eos["calls"] += 1
+        entry["eos"] = eos
+        if _delivery_unknown(call):
+            eos["unknown_delivery_tokens"] += tokens
+            continue
         eos["chars"] += _int(call.get("chars"))
         eos["tokens"] += tokens
         name = " ".join([str(call.get("command") or "?")] + [str(f) for f in call.get("flags") or []][:1])
         eos["by_command"][name] = eos["by_command"].get(name, 0) + tokens
-        entry["eos"] = eos
 
     for line in usage.load(root):
         session = line.get("session")
@@ -99,6 +103,8 @@ def report(project_root: str | Path, *, since: str = "") -> dict:
             "both_measured": len(both),
             # None when no session was measured by that source: a sum over nothing is not 0 (L4).
             "eos_tokens": _total(entry["eos"]["tokens"] for entry in sessions if entry["eos"]),
+            "unknown_delivery_tokens": _total(entry["eos"]["unknown_delivery_tokens"]
+                                              for entry in sessions if entry["eos"]),
             "new_tokens": _total(entry["model"]["new_tokens"] for entry in sessions if entry["model"]),
             "read_tokens": _total(entry["model"]["read_tokens"] for entry in sessions if entry["model"]),
             "eos_share": round(eos_both / new_both, 4) if new_both else None,
@@ -109,9 +115,18 @@ def report(project_root: str | Path, *, since: str = "") -> dict:
                        "sessions[].hooks": honest.MEASURED, "sessions[].eos_share": honest.DERIVED,
                        "unattributed_calls": honest.MEASURED, "totals.sessions": honest.MEASURED,
                        "totals.both_measured": honest.MEASURED, "totals.eos_tokens": honest.DERIVED,
+                       "sessions[].eos.unknown_delivery_tokens": honest.DERIVED,
+                       "totals.unknown_delivery_tokens": honest.DERIVED,
                        "totals.new_tokens": honest.MEASURED, "totals.read_tokens": honest.MEASURED,
                        "totals.eos_share": honest.DERIVED},
     }
+
+
+def _delivery_unknown(call: dict) -> bool:
+    """A `run` or `work` call that carried --session. The log keeps no subcommand, and the
+    large ones are listings a program filtered by session and read itself: printed, but
+    not known to have reached the model."""
+    return call.get("command") in ("run", "work") and "--session" in (call.get("flags") or [])
 
 
 def _total(values) -> int | None:
@@ -186,6 +201,9 @@ def render(data: dict, limit: int = 20) -> str:
     totals = data["totals"]
     overall = _cell(totals["eos_share"], derived=True, spec=".1%")
     lines += ["", f"EOS share of new context over the {totals['both_measured']} session(s) both sides measured: {overall}."]
+    if totals.get("unknown_delivery_tokens"):
+        lines.append(f"~{totals['unknown_delivery_tokens']:,} tokens printed by run/work calls that carried --session "
+                     "are left out: a program may have read them, not the model.")
     if data["unattributed_calls"]:
         lines.append(f"{data['unattributed_calls']} EOS call(s) carried no session id and are in no row.")
     return "\n".join(lines)

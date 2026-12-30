@@ -897,7 +897,9 @@ def main(argv: list[str] | None = None) -> int:
     # command it runs, so sessions are counted with nothing installed and
     # nothing configured; EOS_SESSION is for a harness that exports no id of
     # its own.
-    session = getattr(args, "session", None)
+    # On a listing --session is a filter: it names who is asked about, not who asks.
+    is_filter = args.command in ("run", "work") and sub_command == "list"
+    session = None if is_filter else getattr(args, "session", None)
     session_from = "--session" if session else None
     if not session:
         session, session_from = telemetry.detect_session(path)

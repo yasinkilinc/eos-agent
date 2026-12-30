@@ -49,7 +49,7 @@ def _project(tmp_path: Path) -> Path:
 def test_the_three_sources_join_on_the_session(tmp_path):
     data = session_cost.report(_project(tmp_path))
     one = next(row for row in data["sessions"] if row["session"] == "s-one")
-    assert one["eos"] == {"calls": 3, "chars": 4000, "tokens": 1000,
+    assert one["eos"] == {"calls": 3, "chars": 4000, "tokens": 1000, "unknown_delivery_tokens": 0,
                           "by_command": {"hook session-start": 600, "hook user-prompt": 300, "note search": 100}}
     assert one["model"]["new_tokens"] == 20000        # input + cache creation: what entered the context
     assert one["model"]["read_tokens"] == 110000      # every token read, re-reads included
@@ -104,3 +104,21 @@ def test_cli(tmp_path):
                            "--format", "json"], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout)["totals"]["both_measured"] == 1
+
+
+def test_a_listing_filtered_by_session_has_unknown_delivery(tmp_path):
+    """`run list --session X` is mostly a program asking about X: its size is no answer X's model read."""
+    proj = _project(tmp_path)
+    log = proj / ".eos" / "data" / "telemetry.jsonl"
+    with open(log, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"at": "2026-09-27T08:04:00+00:00", "command": "run",
+                                 "flags": ["--format", "--limit", "--run-command", "--session"],
+                                 "session": "s-one", "session_from": "--session",
+                                 "chars": 16796659, "tokens": 7566062, "ok": True}) + "\n")
+    data = session_cost.report(proj)
+    one = next(row for row in data["sessions"] if row["session"] == "s-one")
+    assert one["eos"]["tokens"] == 1000 and one["eos_share"] == 0.05
+    assert one["eos"]["unknown_delivery_tokens"] == 7566062
+    assert one["eos"]["calls"] == 4
+    assert data["totals"]["unknown_delivery_tokens"] == 7566062
+    assert "7,566,062" in session_cost.render(data)
