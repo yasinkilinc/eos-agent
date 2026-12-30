@@ -29,6 +29,9 @@ FILENAME = "routing-usage.jsonl"
 MAX_SESSIONS = 2000
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens",
                 "cache_creation_input_tokens")
+# The cache write by lifetime, where the harness splits it. A row has these only then.
+SPLIT_FIELDS = {"cache_write_5m": "ephemeral_5m_input_tokens", "cache_write_1h": "ephemeral_1h_input_tokens"}
+SOURCE = "claude-code"
 
 
 def path_for(project_root: str | Path) -> Path:
@@ -36,14 +39,36 @@ def path_for(project_root: str | Path) -> Path:
 
 
 def summarize(transcript: str | Path) -> dict:
-    """{"models": {...}, "subagent_models": {...}} for one transcript."""
+    """{"source", "retries", "models": {...}, "subagent_models": {...}} for one transcript."""
     path = Path(transcript).expanduser()
     subagents_dir = path.with_suffix("") / "subagents"
     subagents = sorted(subagents_dir.glob("*.jsonl")) if subagents_dir.is_dir() else []
-    return {"models": _tally([path]), "subagent_models": _tally(subagents)}
+    models, retries = _tally([path])
+    subagent_models, subagent_retries = _tally(subagents)
+    return {"source": SOURCE, "retries": retries + subagent_retries,
+            "models": models, "subagent_models": subagent_models}
 
 
-def _tally(paths) -> dict:
+def normalized(line: dict) -> dict:
+    """A recorded session in names no provider owns. A number its line did not measure is
+    None, never 0; so is a write split that does not add up to the whole write."""
+    rows = []
+    for scope, key in (("main", "models"), ("subagent", "subagent_models")):
+        for model, counts in (line.get(key) or {}).items():
+            write = counts.get("cache_creation_input_tokens")
+            split = {name: counts.get(name) for name in SPLIT_FIELDS}
+            if None in split.values() or sum(split.values()) != write:
+                split = dict.fromkeys(SPLIT_FIELDS)
+            rows.append({"scope": scope, "model": model, "calls": counts.get("messages"),
+                         "input": counts.get("input_tokens"), "cache_read": counts.get("cache_read_input_tokens"),
+                         "cache_write": write, **split, "output": counts.get("output_tokens")})
+    return {"session": line.get("session"), "at": line.get("at"), "source": line.get("source") or SOURCE,
+            "retry_count": line.get("retries"), "usage": rows}
+
+
+def _tally(paths) -> tuple[dict, int]:
+    """({model: counts}, how many times the harness retried a failed request)."""
+    retries = 0
     seen: set = set()
     totals: dict = {}
     for path in paths:
@@ -57,6 +82,8 @@ def _tally(paths) -> dict:
                     entry = json.loads(line)
                 except ValueError:
                     continue
+                if isinstance(entry, dict) and entry.get("subtype") == "api_error" and entry.get("retryAttempt"):
+                    retries += 1
                 message = entry.get("message") if isinstance(entry, dict) else None
                 if not isinstance(message, dict) or not message.get("model"):
                     continue
@@ -77,7 +104,12 @@ def _tally(paths) -> dict:
                     value = usage.get(field)
                     if isinstance(value, int) and not isinstance(value, bool):
                         row[field] += value
-    return totals
+                created = usage.get("cache_creation")
+                for name, field in SPLIT_FIELDS.items():
+                    value = created.get(field) if isinstance(created, dict) else None
+                    if isinstance(value, int) and not isinstance(value, bool):
+                        row[name] = row.get(name, 0) + value
+    return totals, retries
 
 
 def record(project_root: str | Path, session: str | None, transcript: str | Path) -> bool:

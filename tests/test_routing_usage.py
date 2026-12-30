@@ -151,3 +151,56 @@ def test_the_cli_records_usage_and_always_exits_zero(project, tmp_path):
 
     stats = subprocess.run(EOS + ["route", str(project), "--stats"], capture_output=True, text=True)
     assert "model usage for 1 session(s)" in stats.stdout
+
+
+# --- the provider-neutral record -----------------------------------------------------
+
+
+def _split_message(message_id, five, hour):
+    line = json.loads(_assistant(message_id, "model-big", 7))
+    line["message"]["usage"].update(cache_creation_input_tokens=five + hour, cache_creation={
+        "ephemeral_5m_input_tokens": five, "ephemeral_1h_input_tokens": hour})
+    return json.dumps(line)
+
+
+def _api_error(attempt):
+    return json.dumps({"type": "system", "subtype": "api_error", "retryAttempt": attempt, "maxRetries": 10})
+
+
+def test_a_recorded_session_reads_back_in_neutral_names(project, tmp_path):
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text("\n".join([_split_message("m1", 5, 20), _split_message("m2", 0, 30),
+                                     _api_error(1), _api_error(2)]) + "\n", encoding="utf-8")
+    assert usage.record(project, "s1", transcript)
+
+    [line] = usage.load(project)
+    assert usage.normalized(line) == {
+        "session": "s1", "at": line["at"], "source": "claude-code", "retry_count": 2,
+        "usage": [{"scope": "main", "model": "model-big", "calls": 2, "input": 20, "cache_read": 200,
+                   "cache_write": 55, "cache_write_5m": 5, "cache_write_1h": 50, "output": 14}]}
+
+
+def test_what_an_older_line_did_not_measure_is_none_not_zero():
+    old = {"at": "2026-09-27T09:00:00+00:00", "session": "s-old", "models": {}, "subagent_models": {
+        "model-b": {"messages": 2, "input_tokens": 50, "output_tokens": 70, "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 4000, "efforts": {}}}}
+    record = usage.normalized(old)
+    assert record["retry_count"] is None
+    [row] = record["usage"]
+    assert row["scope"] == "subagent" and row["cache_write"] == 4000 and row["cache_read"] == 0
+    assert row["cache_write_5m"] is None and row["cache_write_1h"] is None
+
+
+def test_a_split_that_does_not_cover_every_write_is_none(tmp_path):
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text(_split_message("m1", 5, 20) + "\n" + _assistant("m2", "model-big", 7) + "\n",
+                          encoding="utf-8")
+    [row] = usage.normalized({"session": "s", **usage.summarize(transcript)})["usage"]
+    assert row["cache_write"] == 30 and row["cache_write_5m"] is None and row["cache_write_1h"] is None
+
+
+def test_retries_of_subagents_count_too(tmp_path):
+    transcript = _transcript(tmp_path)
+    with open(tmp_path / "sess-1" / "subagents" / "agent-a.jsonl", "a", encoding="utf-8") as handle:
+        handle.write(_api_error(1) + "\n")
+    assert usage.summarize(transcript)["retries"] == 1
