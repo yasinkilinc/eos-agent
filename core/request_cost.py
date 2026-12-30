@@ -105,6 +105,7 @@ _OPEN_TAG = len("<system-reminder>")
 
 OTHER_TEXT = "(other user text)"
 HOOK_NO_HEADER = "(hook output, no header line)"
+UNSEEN_OUTPUT = "not in the transcript (mostly thinking)"
 UNRESOLVED_PART = "unresolved history (blobs not in the transcript)"
 
 
@@ -458,6 +459,36 @@ def _break(built: dict, usage: dict, stamp: float) -> tuple[str, int] | None:
     return cause, miss
 
 
+def _writes(usage: dict, broke: tuple[str, int] | None, cold: bool, summarised: bool) -> dict:
+    """What this call wrote to the cache, by cause; sums to its billed write."""
+    write = usage["write"]
+    if cold:
+        return {"after compaction" if summarised else "session start": write}
+    again = min(broke[1], write) if broke else 0
+    causes = {broke[0]: again} if broke else {}
+    causes["new content"] = write - again
+    return causes
+
+
+def _output(content: list, billed: int) -> dict:
+    """The billed output by what was written: the visible blocks at the engine's characters
+    per token, and what they do not explain under its own name."""
+    parts: collections.Counter = collections.Counter()
+    for block in content:
+        kind = block.get("type") if isinstance(block, dict) else None
+        if kind == "tool_use":
+            parts[f"tool input: {block.get('name')}"] += _chars(block.get("input")) / CHARS_PER_TOKEN
+        elif kind == "text":
+            parts["assistant text"] += len(block.get("text") or "") / CHARS_PER_TOKEN
+        elif kind == "thinking":
+            parts["assistant thinking"] += len(block.get("thinking") or "") / CHARS_PER_TOKEN
+    seen = sum(parts.values())
+    if seen > billed:
+        return {part: n * billed / seen for part, n in parts.items()}
+    parts[UNSEEN_OUTPUT] = billed - seen
+    return parts
+
+
 class _Charger:
     """Charges the requests of one transcript; a message is itemised once however many requests carry it."""
 
@@ -512,7 +543,11 @@ class _Charger:
             rest = known
         for part, n in chars.items():
             parts[part] += rest * n / weight
+        broke = _break(built, usage, stamp)
+        cold = built["prev"] is None
         return {
+            "writes": _writes(usage, broke, cold, "user text: compaction summary" in parts),
+            "output_parts": _output(reply["content"], usage["output"]),
             "group": "main" if request.get("querySource") == "sdk" else "subagent",
             "day": day,
             "usage": usage,
@@ -524,8 +559,8 @@ class _Charger:
             "shape": request.get("shapeHash"),
             "used": [b.get("name") for b in reply["content"] if isinstance(b, dict) and b.get("type") == "tool_use"],
             "ratio": (sum(chars.values()) / rest if rest > 0 and total > CHECK_MIN_TOKENS and not holes else None),
-            "break": _break(built, usage, stamp),
-            "cold": usage["write"] if built["prev"] is None else None,
+            "break": broke,
+            "cold": usage["write"] if cold else None,
             "orphan": built["orphan"],
             "unresolved": built["unresolved"],
             "holes": holes,
@@ -551,6 +586,9 @@ class _Totals:
         self.lost: collections.Counter = collections.Counter()
         self.cold: collections.Counter = collections.Counter()
         self.cold_calls: collections.Counter = collections.Counter()
+        self.writes: collections.Counter = collections.Counter()
+        self.write_calls: collections.Counter = collections.Counter()
+        self.output_parts: collections.Counter = collections.Counter()
         self.ratios: list = []
         self.orphans = self.unresolved = self.holes = 0
 
@@ -575,6 +613,11 @@ class _Totals:
         if c["cold"] is not None:
             self.cold[group] += c["cold"]
             self.cold_calls[group] += 1
+        for cause, tokens in c["writes"].items():
+            if tokens:
+                self.writes[(group, cause)] += tokens
+                self.write_calls[(group, cause)] += 1
+        self.output_parts.update(c["output_parts"])
         if c["ratio"] is not None:
             self.ratios.append(c["ratio"])
         self.orphans += c["orphan"]
@@ -706,6 +749,17 @@ def _assemble(
             }
             for (g, c) in sorted(whole.breaks, key=lambda k: -whole.lost[k])
         ],
+        "cache_writes": [
+            {
+                "group": g,
+                "cause": c,
+                "calls": whole.write_calls[(g, c)],
+                "tokens": tokens,
+                "share": round(tokens / sum(whole.writes.values()), 4),
+            }
+            for (g, c), tokens in whole.writes.most_common()
+        ],
+        "output_parts": _rows(whole.output_parts, whole.usage["output"], n, "part"),
         "cold_starts": {g: {"calls": whole.cold_calls[g], "tokens": whole.cold[g]} for g in ("main", "subagent")},
         "compare": _compare(compare, before, after) if compare else None,
         "provenance": PROVENANCE,
@@ -758,6 +812,8 @@ PROVENANCE = {
     "tools.definitions[].times_used": honest.MEASURED,
     "tools.definitions[].share": honest.DERIVED,
     "cache_breaks[]": honest.MEASURED,
+    "cache_writes[]": honest.MEASURED,
+    "output_parts[]": honest.DERIVED,
     "cold_starts": honest.MEASURED,
     "compare.before": honest.MEASURED,
     "compare.after": honest.MEASURED,
@@ -830,6 +886,13 @@ def render(data: dict, limit: int = 20) -> str:
         f"  {b['group']:<9}{b['cause']:<36}{b['count']:>6} times{b['tokens'] / 1e6:>9.1f}M tokens"
         for b in data["cache_breaks"]
     ] or ["  none"]
+    lines += ["", "cache writes, by cause (the sum is what was billed):"]
+    lines += [
+        f"  {w['share']:>7.1%}{w['tokens'] / 1e6:>8.1f}M{w['calls']:>8} calls  {w['group']:<9}{w['cause']}"
+        for w in data["cache_writes"]
+    ] or ["  none"]
+    lines += ["", "output, by what was written (~ is estimated from characters; the sum is what was billed):"]
+    lines += [head + "part"] + _table(data["output_parts"], "part", 10) + [""]
     cold = data["cold_starts"]
     lines.append(
         f"cold starts: main {cold['main']['calls']} ({cold['main']['tokens'] / 1e6:.1f}M tokens written), "

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from core import request_cost
+from core.context.budget import CHARS_PER_TOKEN
 from core.lib import honest
 
 REPO = Path(__file__).resolve().parents[1]
@@ -472,6 +473,56 @@ def test_a_cache_break_is_named_by_its_first_cause(tmp_path, second, gap, cause)
     assert data["cold_starts"]["main"] == {"calls": 1, "tokens": 10000}
 
 
+def _writes(data):
+    return {(r["group"], r["cause"]): r["tokens"] for r in data["cache_writes"]}
+
+
+def test_every_written_token_has_one_cause_and_they_sum_to_the_bill(tmp_path):
+    folder = _folder(tmp_path, _chain({}, gap=7200, write=9500))
+    data = request_cost.report(tmp_path, transcripts=folder)
+    assert _writes(data) == {
+        ("main", "session start"): 10000,
+        ("main", "idle > 1h (cache expired)"): 9000,
+        ("main", "new content"): 500,
+    }
+    assert sum(r["tokens"] for r in data["cache_writes"]) == data["usage"]["cache_write_5m"]
+
+
+def test_a_break_is_never_charged_more_than_the_call_wrote(tmp_path):
+    data = request_cost.report(tmp_path, transcripts=_folder(tmp_path, _chain({}, gap=7200, write=4000)))
+    assert _writes(data)[("main", "idle > 1h (cache expired)")] == 4000
+    assert ("main", "new content") not in _writes(data)
+
+
+def test_a_context_rebuilt_from_a_summary_is_not_a_session_start(tmp_path):
+    t = _seeded().blob("sum", "user", _user("This session is being continued from a previous conversation. x"))
+    t.request("r1", f"{D1}T10:00:00Z", tail=["u1"])
+    t.reply("r1", "m1", f"{D1}T10:00:01Z", [_text("a")], write=100)
+    t.request("r2", f"{D1}T10:01:00Z", tail=["sum"])
+    t.reply("r2", "m2", f"{D1}T10:01:01Z", [_text("b")], write=70)
+    data = request_cost.report(tmp_path, transcripts=_folder(tmp_path, t))
+    assert _writes(data) == {("main", "session start"): 100, ("main", "after compaction"): 70}
+
+
+def test_output_is_split_by_what_was_written_and_the_rest_is_named(tmp_path):
+    t = _seeded().request("r1", f"{D1}T10:00:00Z", tail=["u1"])
+    t.reply("r1", "m1", f"{D1}T10:00:01Z", [_text("a" * 222), _tool("t1", "c" * 430)], write=10, output=(1000,))
+    data = request_cost.report(tmp_path, transcripts=_folder(tmp_path, t))
+    by = {r["part"]: r["tokens"] for r in data["output_parts"]}
+    assert by["assistant text"] == pytest.approx(222 / CHARS_PER_TOKEN, abs=1)
+    assert by["tool input: Bash"] == pytest.approx(len(json.dumps({"command": "c" * 430})) / CHARS_PER_TOKEN, abs=1)
+    assert by[request_cost.UNSEEN_OUTPUT] == pytest.approx(1000 - sum(
+        v for k, v in by.items() if k != request_cost.UNSEEN_OUTPUT), abs=1)
+    assert sum(by.values()) == pytest.approx(data["usage"]["output"], abs=2)
+
+
+def test_visible_output_never_exceeds_the_billed_output(tmp_path):
+    t = _seeded().request("r1", f"{D1}T10:00:00Z", tail=["u1"])
+    t.reply("r1", "m1", f"{D1}T10:00:01Z", [_text("a" * 9000)], write=10, output=(100,))
+    data = request_cost.report(tmp_path, transcripts=_folder(tmp_path, t))
+    assert [(r["part"], r["tokens"]) for r in data["output_parts"]] == [("assistant text", 100)]
+
+
 def test_a_small_miss_is_not_a_cache_break(tmp_path):
     data = request_cost.report(
         tmp_path,
@@ -550,8 +601,10 @@ def test_the_json_carries_every_section_and_says_what_each_number_is(tmp_path):
         "hook_lines",
         "tools",
         "cache_breaks",
+        "cache_writes",
         "cold_starts",
         "compare",
+        "output_parts",
         "provenance",
     }
     assert data["compare"] is None and data["parts"][0].keys() == {
@@ -584,6 +637,8 @@ def test_the_text_has_every_section(tmp_path):
         "hook output and other user text",
         "tool definitions",
         "cache breaks",
+        "cache writes, by cause",
+        "output, by what",
         "cold starts",
     ):
         assert heading in text
