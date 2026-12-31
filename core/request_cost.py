@@ -37,6 +37,14 @@ PRICE = {
     "cache_read": 0.1,
     "output": 5.0,
 }
+# The other ratios are the same on every model; a cache read is cheaper on these (price page, 2026-12-31).
+CACHE_READ_BY_MODEL = {
+    "claude-opus-5-5": 0.05,
+    "claude-opus-5-6": 0.05,
+    "claude-sonnet-5-5": 0.05,
+    "claude-sonnet-5-6": 0.05,
+    "claude-fable-5-2": 0.025,
+}
 
 # A cache break: what the parent had cached and this call did not read, over both.
 BREAK_SHARE = 0.10
@@ -433,6 +441,13 @@ def _usage(reply: dict) -> dict:
     }
 
 
+def _read_ratio(model: str | None) -> float:
+    for name, ratio in CACHE_READ_BY_MODEL.items():
+        if (model or "").startswith(name):
+            return ratio
+    return PRICE["cache_read"]
+
+
 def _break(built: dict, usage: dict, stamp: float) -> tuple[str, int] | None:
     """(cause, tokens the cache had to rewrite) when this call read much less than its parent cached."""
     prev = built["prev"]
@@ -551,6 +566,7 @@ class _Charger:
             "group": "main" if request.get("querySource") == "sdk" else "subagent",
             "day": day,
             "usage": usage,
+            "read_cost": usage["cache_read"] * _read_ratio(_model(request, reply)),
             "prompt": total,
             "parts": parts,
             "system": {part[8:]: rest * n / weight for part, n in chars.items() if part.startswith("system: ")},
@@ -574,6 +590,7 @@ class _Totals:
         self.calls = collections.Counter()
         self.prompt = collections.Counter()  # group -> prompt tokens
         self.usage = collections.Counter()
+        self.read_cost = 0.0  # cache reads, each at its model's ratio
         self.parts: collections.Counter = collections.Counter()
         self.system: collections.Counter = collections.Counter()
         self.hooks: collections.Counter = collections.Counter()
@@ -598,6 +615,7 @@ class _Totals:
         self.prompt[group] += c["prompt"]
         for key in PRICE:
             self.usage[key] += c["usage"][key]
+        self.read_cost += c["read_cost"]
         self.parts.update(c["parts"])
         self.system.update(c["system"])
         self.hooks.update(c["hooks"])
@@ -708,6 +726,7 @@ def _assemble(
 ) -> dict:
     n = whole.n
     priced = {key: whole.usage[key] * weight for key, weight in PRICE.items()}
+    priced["cache_read"] = whole.read_cost
     money = sum(priced.values())
     total = sum(whole.parts.values())
     chain = sum(whole.tool_chars.values())
@@ -736,6 +755,9 @@ def _assemble(
         },
         "usage": {key: whole.usage[key] for key in PRICE},
         "cost_share": {key: round(value / money, 4) if money else None for key, value in priced.items()},
+        "cache_read_ratio": (
+            round(whole.read_cost / whole.usage["cache_read"], 4) if whole.usage["cache_read"] else None
+        ),
         "parts": _rows(whole.parts, total, n, "part"),
         "system_prompt": _rows(whole.system, total, n, "heading"),
         "hook_lines": _rows(whole.hooks, total, n, "line"),
@@ -803,6 +825,7 @@ PROVENANCE = {
     "rebuild.requests_with_unresolved_history": honest.MEASURED,
     "usage": honest.MEASURED,
     "cost_share": honest.DERIVED,
+    "cache_read_ratio": honest.DERIVED,
     "parts[]": honest.DERIVED,
     "system_prompt[]": honest.DERIVED,
     "hook_lines[]": honest.DERIVED,
@@ -844,6 +867,7 @@ def render(data: dict, limit: int = 20) -> str:
     if not calls["main"] and not calls["subagent"]:
         return f"No api-request records with a response in {data['transcripts']} ({data['files']} transcript file(s) read)."
     ratio = data["rebuild"]["chars_per_token"]
+    read_ratio = PRICE["cache_read"] if data["cache_read_ratio"] is None else data["cache_read_ratio"]
     window = f"{data['since'] or 'the start'} .. {data['until'] or 'now'}"
     lines = [
         f"rebuild check: chars per billed token p10 {ratio['p10']}, median {ratio['median']}, p90 {ratio['p90']} "
@@ -853,7 +877,8 @@ def render(data: dict, limit: int = 20) -> str:
         f"window {window}: {data['files']} transcript file(s)",
         f"calls: main={calls['main']} subagent={calls['subagent']}",
         "",
-        "measured tokens and price-weighted share (input 1, cache write 5m 1.25, 1h 2, cache read 0.1, output 5):",
+        "measured tokens and price-weighted share (input 1, cache write 5m 1.25, 1h 2, "
+        f"cache read {read_ratio:g}, output 5; the read price is the models' own):",
     ]
     for key in PRICE:
         lines.append(f"  {key:<15}{data['usage'][key] / 1e6:9.1f}M   cost share {_pct(data['cost_share'][key])}")

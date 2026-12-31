@@ -2,6 +2,21 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.16.0
+
+- **`eos cost --requests` prices a cache read by its model.** It used 0.1 of an input token for
+  every model; Opus and Sonnet 5.5 and 5.6 charge 0.05, Fable 5.2 charges 0.025. On those
+  models the old report overstated the share of cache reads. The JSON has `cache_read_ratio`,
+  the ratio the window's reads came to. A model that is not listed keeps 0.1.
+- **`eos cost --requests` says why the cache was written**: session start, after a compaction,
+  new content, or the cause of a cache break. It also splits the output by what was written;
+  what the visible blocks do not explain has its own line.
+- **The usage record keeps the 5-minute and 1-hour cache writes apart**, and counts the retries
+  the harness made after an API error.
+- **`eos cost` no longer counts a listing as delivered** when a `run` or `work` call carried
+  `--session`: a program may have read it, not the model. Those tokens have their own line.
+- **`eos run --stats` says why an ok run is not verified.**
+
 ## What changed in 2.15.2
 
 - **A watcher no longer holds back compaction past `step_compact_max_tokens`.** A

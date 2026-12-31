@@ -415,6 +415,35 @@ def test_the_price_weighted_share_uses_the_published_weights(tmp_path):
     assert sum(data["cost_share"].values()) == pytest.approx(1.0, abs=1e-3)
 
 
+@pytest.mark.parametrize(
+    "model, ratio",
+    [
+        ("claude-opus-5-6", 0.05),
+        ("claude-sonnet-5-5-20260901", 0.05),
+        ("claude-fable-5-2", 0.025),
+        ("claude-opus-4-8", 0.1),
+        ("some-unknown-model", 0.1),
+    ],
+)
+def test_a_cache_read_costs_what_its_model_charges(tmp_path, model, ratio):
+    t = _seeded().request("r1", f"{D1}T10:00:00Z", tail=["u1"], model=model)
+    t.reply("r1", "m1", f"{D1}T10:00:01Z", [_text("a")], read=10000, fresh=1000, output=(0,), model=model)
+    data = request_cost.report(tmp_path, transcripts=_folder(tmp_path, t))
+    read = 10000 * ratio
+    assert data["cost_share"]["cache_read"] == pytest.approx(read / (read + 1000), abs=1e-4)
+    assert data["cache_read_ratio"] == ratio
+    assert f"cache read {ratio:g}," in request_cost.render(data)
+
+
+def test_the_cache_read_ratio_of_mixed_models_is_weighted_by_their_reads(tmp_path):
+    t = _seeded(2)
+    for i, (model, read) in enumerate([("claude-opus-5-6", 3000), ("claude-opus-4-8", 1000)], 1):
+        t.request(f"r{i}", f"{D1}T10:0{i}:00Z", tail=[f"u{i}"], model=model)
+        t.reply(f"r{i}", f"m{i}", f"{D1}T10:0{i}:01Z", [_text("a")], read=read, output=(0,), model=model)
+    data = request_cost.report(tmp_path, transcripts=_folder(tmp_path, t))
+    assert data["cache_read_ratio"] == pytest.approx((3000 * 0.05 + 1000 * 0.1) / 4000, abs=1e-4)
+
+
 def test_the_rebuild_check_reports_characters_per_billed_token(tmp_path):
     t = Transcript().shape().blob("u1", "user", _user("q" * 60000))
     t.request("r1", f"{D1}T10:00:00Z", tail=["u1"])
@@ -588,6 +617,7 @@ def test_the_json_carries_every_section_and_says_what_each_number_is(tmp_path):
     t, _ = _two_calls()
     data = request_cost.report(tmp_path, transcripts=_folder(tmp_path, t))
     assert set(data) == {
+        "cache_read_ratio",
         "transcripts",
         "since",
         "until",
