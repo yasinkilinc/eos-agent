@@ -65,7 +65,11 @@ def cmd_impact(args: argparse.Namespace) -> int:
         except (index.IndexBuildError, OSError, ValueError, sqlite3.Error) as exc:
             print(f"warning: index may be stale ({type(exc).__name__}: {exc})", file=sys.stderr)
 
-    answer = inspector.impact(args.path, args.file, depth=args.depth)
+    try:
+        answer = inspector.impact(args.path, args.file, depth=args.depth)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     if args.include:
         try:
             detail = inspector.why(args.path, args.file)

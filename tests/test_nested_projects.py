@@ -1,6 +1,9 @@
 """A project inside a project has its own index; the outer one stops there."""
 from pathlib import Path
 
+import pytest
+
+from core import inspector
 from core.eos import main
 from core.lib.cache_store import CacheStore
 from core.scanner import Scanner
@@ -76,3 +79,51 @@ def test_the_bench_oracle_counts_an_included_nested_project(tmp_path):
     outer = _tree(tmp_path, '[scan]\nnested = "include"\n')
     (outer / "ui" / "inner" / "app.ts").write_text("export function nestedOnly() {}\n", encoding="utf-8")
     assert "nestedOnly" in {s.name for s in bench._detected_symbols(outer)}
+
+
+def test_impact_on_a_nested_file_names_its_project(tmp_path):
+    outer = _tree(tmp_path)
+    with pytest.raises(ValueError) as refused:
+        inspector.impact(outer, "ui/inner/app.ts")
+    assert str(refused.value) == ("ui/inner/app.ts belongs to the nested project ui/inner; "
+                                  f"run: eos impact {outer}/ui/inner app.ts")
+
+
+def test_the_pointer_is_short_from_the_project_itself(tmp_path, monkeypatch):
+    monkeypatch.chdir(_tree(tmp_path))
+    with pytest.raises(ValueError, match=r"run: eos impact ui/inner app\.ts$"):
+        inspector.impact(".", "ui/inner/app.ts")
+
+
+def test_an_unknown_file_outside_a_nested_project_keeps_its_error(tmp_path):
+    outer = _tree(tmp_path)
+    main(["scan", str(outer)])
+    for path in ("ui/none.ts", "../elsewhere.ts", str(tmp_path / "x.ts")):
+        with pytest.raises(ValueError, match="No graph node found"):
+            inspector.impact(outer, path)
+
+
+def test_impact_on_a_nested_file_of_a_scanned_project(tmp_path):
+    outer = _tree(tmp_path)
+    main(["scan", str(outer)])
+    with pytest.raises(ValueError, match=r"outer/ui/inner app\.ts$"):
+        inspector.impact(outer, "./ui/inner/app.ts")
+
+
+def test_impact_names_the_innermost_project(tmp_path):
+    outer = _tree(tmp_path)
+    deep = _project(outer / "ui" / "inner" / "pkg")
+    (deep / "b.ts").write_text("export const b = 1;\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"outer/ui/inner/pkg b\.ts$"):
+        inspector.impact(outer, "ui/inner/pkg/b.ts")
+
+
+def test_impact_answers_for_an_included_nested_file(tmp_path):
+    outer = _tree(tmp_path, '[scan]\nnested = "include"\n')
+    main(["scan", str(outer)])
+    assert inspector.impact(outer, "ui/inner/app.ts")["file"] == "ui/inner/app.ts"
+
+
+def test_the_impact_command_prints_the_pointer(tmp_path, capsys):
+    assert main(["impact", str(_tree(tmp_path)), "ui/inner/app.ts"]) == 1
+    assert capsys.readouterr().err.startswith("error: ui/inner/app.ts belongs to the nested project ui/inner; ")

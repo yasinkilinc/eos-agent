@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from core.lib import symbol_store
+from core.lib.nested import owner_below
 from core.lib.paths import is_test_path
 
 
@@ -318,7 +319,15 @@ def impact(root: str | Path, relative_path: str, depth: int = 1,
         # file -- the index drops folder nodes -- so fall through rather than
         # refusing, and let the graph path produce the error if it does not.
 
-    return _impact_from_graph(root, normalized)
+    try:
+        return _impact_from_graph(root, normalized)
+    except ValueError:
+        owner = owner_below(Path(root).expanduser(), normalized)
+        if owner is None:
+            raise
+        inside = Path(normalized).relative_to(owner).as_posix()
+        raise ValueError(f"{normalized} belongs to the nested project {owner.as_posix()}; "
+                         f"run: eos impact {(Path(root) / owner).as_posix()} {inside}") from None
 
 
 def _impact_from_graph(root: str | Path, normalized: str) -> dict[str, Any]:

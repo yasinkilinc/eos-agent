@@ -11,3 +11,13 @@ from pathlib import Path
 
 def is_instance(directory: Path) -> bool:
     return (directory / ".eos" / "id.txt").is_file()
+
+
+def owner_below(root: Path, relative_path: str) -> Path | None:
+    """The deepest project strictly below `root` that holds the file, relative
+    to `root`; None when the file is the root project's own."""
+    path = Path(relative_path)
+    if path.is_absolute() or ".." in path.parts:
+        return None
+    return next((parent for parent in path.parents
+                 if parent.parts and is_instance(root / parent)), None)
