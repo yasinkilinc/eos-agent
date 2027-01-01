@@ -442,6 +442,10 @@ ignored by default. For a project whose real source lives in one of them, add
 unignore = ["build"]
 ```
 
+A subdirectory with its own `.eos/id.txt` is another project: the scan stops
+there and says so, and `eos impact` names the project that owns such a file. For
+a monorepo that wants one graph, set `nested = "include"` under `[scan]`.
+
 `eos index` also reads two configurable patterns for mining git history, both
 under `[index]` in `.eos/config.toml`:
 

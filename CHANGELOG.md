@@ -2,6 +2,16 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.17.0
+
+- **A scan stops at a project inside the project.** A subdirectory with its own `.eos/id.txt` has
+  its own index, so the outer one no longer indexes its files or counts its languages, and says
+  which projects it left out. The first scan after the update shrinks the graph of a project that
+  holds others. `[scan] nested = "include"` keeps one graph.
+- **`eos impact` names the nested project that owns a file**, with the command to run there. A
+  file it does not know is now one error line and exit code 1.
+- **The UI lists projects nested in a project.** It stopped at the outer one.
+
 ## What changed in 2.16.0
 
 - **`eos cost --requests` prices a cache read by its model.** It used 0.1 of an input token for

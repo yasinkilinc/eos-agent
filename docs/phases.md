@@ -6,7 +6,7 @@
 | 1 | Multi-language plugins, incremental scan, manifest versioning, `runtime/` deploy on init | ✅ Done |
 | 2 | eos-ui: SQLite, scan-root management, reconcile trigger, list view | ✅ Delivered (`ui/`: FastAPI, scan roots, reconcile, list view); no UI work since 2026-09-19 (status 2026-10-22) |
 | 3 | Graph visualization (Cytoscape.js) | ✅ Done (instance list + drill-down graph) |
-| 4 | File watcher (watchdog), Tauri packaging, monorepo/nested support | 🚧 File watcher done; Tauri and nested/monorepo `.eos` not started, unscheduled (status 2026-10-22) |
+| 4 | File watcher (watchdog), Tauri packaging, monorepo/nested support | 🚧 File watcher done; nested `.eos` done in 2.17.0 ([ADR-043](decisions/043-a-nested-project-is-a-boundary.md)); Tauri not started, unscheduled (status 2027-01-01) |
 | 5 | Operational memory: execution ledger, procedures, task-aware brief, lessons, learning — target **1.0.0** | ✅ Done at 1.0.0 (2026-09-24) — [`plans/operational-memory.md`](plans/operational-memory.md) §10 says what that means and does not |
 
 Since 1.0.0 the work is the 2.x roadmap (verified completion, routing, context
@@ -53,10 +53,10 @@ nested/monorepo `.eos`.
 - Prod: `npm run build` emits to `ui/static/`; FastAPI serves it at `/static`
   and `/` so a single server hosts UI + API.
 
-## Phase 4 — Planned (Tauri and nested `.eos` still not started, 2026-10-22)
+## Phase 4 — Planned (Tauri still not started, 2027-01-01)
 
 File watcher (incremental re-scan on change), Tauri desktop packaging,
-nested/monorepo `.eos` support, additional language plugins.
+nested/monorepo `.eos` support (done, 2.17.0), additional language plugins.
 
 ## Phase 4 (in progress) — File watcher
 
@@ -69,4 +69,4 @@ nested/monorepo `.eos` support, additional language plugins.
 - CLI: ``eos-ui watch [--delay N]`` runs the watcher as a foreground process.
 - Optional dependency: ``watchdog`` (in requirements-ui.txt). The API server
   does not import the watcher, so it stays runnable without it.
-- Remaining Phase 4: Tauri desktop packaging, nested/monorepo ``.eos``.
+- Remaining Phase 4: Tauri desktop packaging.
