@@ -9,12 +9,13 @@ from .python.plugin import PythonPlugin
 from .java.plugin import JavaPlugin
 
 
-def _walk_filenames_bounded(root: Path, max_depth: int = 15):
-    """Yield filenames under root, pruning ignore dirs and .eos.
+def _walk_filenames_bounded(root: Path, max_depth: int = 15, include_nested: bool = False):
+    """Yield filenames under root, pruning ignore dirs, .eos and nested projects.
 
     A single bounded walk replaces per-plugin ``rglob`` calls so language
     detection does not descend into node_modules / .venv / build outputs.
     """
+    from core.lib.nested import is_instance
     from core.scanner import DEFAULT_IGNORE
 
     root = root.resolve()
@@ -26,6 +27,7 @@ def _walk_filenames_bounded(root: Path, max_depth: int = 15):
         dirnames[:] = [
             d for d in dirnames
             if d not in DEFAULT_IGNORE and d != ".eos"
+            and (include_nested or not is_instance(Path(dirpath) / d))
         ]
         yield from filenames
 
@@ -41,9 +43,9 @@ class PluginRegistry:
     ]
 
     @classmethod
-    def detect_languages(cls, root: Path) -> List[LanguagePlugin]:
+    def detect_languages(cls, root: Path, include_nested: bool = False) -> List[LanguagePlugin]:
         """Activate plugins whose file extensions or marker files are present."""
-        suffixes = {Path(fn).suffix.lower() for fn in _walk_filenames_bounded(root)}
+        suffixes = {Path(fn).suffix.lower() for fn in _walk_filenames_bounded(root, include_nested=include_nested)}
         detected = [p for p in cls.PLUGINS if any(ext in suffixes for ext in p.extensions) or p.detect(root)]
         return detected
 

@@ -262,11 +262,11 @@ def _detected_symbols(root: Path, scanner: Scanner | None = None) -> list[Symbol
     The walk is sorted so the resulting list -- and therefore any sample
     drawn from it -- does not depend on filesystem or OS iteration order.
     """
-    detected = PluginRegistry.detect_languages(root)
+    scanner = scanner or _project_scanner(root)
+    detected = PluginRegistry.detect_languages(root, scanner.include_nested)
     if not detected:
         return []
 
-    scanner = scanner or _project_scanner(root)
     symbols: list[Symbol] = []
     for rel_path in sorted(scanner._walk(root)):
         plugin = PluginRegistry.plugin_for_file(rel_path, detected)

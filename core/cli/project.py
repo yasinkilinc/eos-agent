@@ -178,6 +178,11 @@ def cmd_scan(args: argparse.Namespace) -> int:
         more = "" if len(ranked) <= 5 else f", +{len(ranked) - 5} more rule(s)"
         print(f"Skipped {total} file(s) by ignore rules: {shown}{more}")
         print("  Un-ignore a default with [scan] unignore in .eos/config.toml")
+    if report.nested_projects:
+        nested = report.nested_projects
+        more = "" if len(nested) <= 5 else f", +{len(nested) - 5} more"
+        print(f"Left out {len(nested)} nested project(s), each with its own index: {', '.join(nested[:5])}{more}")
+        print('  Index them here too with [scan] nested = "include" in .eos/config.toml')
     if report.unresolved_imports:
         ranked = sorted(report.unresolved_imports.items(), key=lambda kv: (-kv[1], kv[0]))
         shown = ", ".join(f"{kind} ({count})" for kind, count in ranked)

@@ -16,6 +16,7 @@ from typing import List, Set
 
 from core.knowledge.semantic import FileSemantic, ProjectSemantic
 from core.lib.cache_store import CacheStore
+from core.lib.nested import is_instance
 from core.plugins.base import LanguagePlugin
 from core.knowledge.evidence import utc_now
 from core.plugins.registry import PluginRegistry
@@ -69,6 +70,7 @@ class Scanner:
         self.ignore_patterns: List[str] = []
         self.ignore_dirs: Set[str] = set(DEFAULT_IGNORE)
         self.max_depth = 15
+        self.include_nested = False
         self._load_config()
 
     def _load_config(self) -> None:
@@ -81,6 +83,7 @@ class Scanner:
                 cfg = ConfigIO.read_toml(config_path)
                 scan_cfg = cfg.get("scan", {})
                 self.max_depth = int(scan_cfg.get("max_depth", self.max_depth))
+                self.include_nested = scan_cfg.get("nested") == "include"
                 extra_ignores = scan_cfg.get("ignore", [])
                 if isinstance(extra_ignores, list):
                     self.ignore_dirs.update(str(x) for x in extra_ignores)
@@ -165,8 +168,8 @@ class Scanner:
                 dirnames[:] = []
                 continue
 
-            # Never descend into any .eos directory (own instance or nested
-            # project boundary) — .eos holds metadata, not project source.
+            # Never descend into any .eos directory — it holds metadata, not
+            # project source.
             if ".eos" in dirnames:
                 dirnames.remove(".eos")
 
@@ -175,6 +178,12 @@ class Scanner:
                 rel_d = (Path(rel_dir) / d).as_posix() if rel_dir != "." else d
                 reason = self.ignore_reason(rel_d)
                 if reason is None:
+                    if not self.include_nested and is_instance(Path(dirpath) / d):
+                        # Its files are not counted: that would walk the very
+                        # tree this skips.
+                        if report is not None:
+                            report.nested_projects.append(rel_d)
+                        continue
                     filtered_dirs.append(d)
                 elif report is not None:
                     # Count what the prune actually drops. Recording 1 per
@@ -194,7 +203,7 @@ class Scanner:
 
     def scan(self, full: bool = False) -> ProjectSemantic:
         project = ProjectSemantic()
-        detected = PluginRegistry.detect_languages(self.root)
+        detected = PluginRegistry.detect_languages(self.root, self.include_nested)
         if not detected:
             return project
 
@@ -250,7 +259,7 @@ class Scanner:
         from core.links import PARENT_PREFIX
 
         project = ProjectSemantic()
-        detected = PluginRegistry.detect_languages(self.root)
+        detected = PluginRegistry.detect_languages(self.root, self.include_nested)
         if not detected:
             return project
 

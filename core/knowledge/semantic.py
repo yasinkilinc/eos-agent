@@ -196,6 +196,8 @@ class ScanReport:
     files_parsed: int = 0
     """Files that entered the model, whether parsed now or reused from cache."""
     skipped_by_ignore: Dict[str, int] = field(default_factory=dict)
+    nested_projects: List[str] = field(default_factory=list)
+    """Directories left to their own index, relative to the root walked."""
     unsupported_extensions: Dict[str, int] = field(default_factory=dict)
     unresolved_imports: Dict[str, int] = field(default_factory=dict)
     """Imports that named something the resolver could not find, by specifier
