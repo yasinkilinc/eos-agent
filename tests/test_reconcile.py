@@ -130,3 +130,11 @@ def test_delete_instance_keeps_others(conn, fixture_project, tmp_path):
     remaining = db.list_instances(conn)
     assert len(remaining) == 1
     assert remaining[0]["id"] != "11111111-2222-3333-4444-555555555555"
+
+def test_walk_finds_projects_inside_a_project(tmp_path):
+    for rel in ("outer", "outer/ui/inner", "outer/node_modules/pkg"):
+        (tmp_path / rel / ".eos").mkdir(parents=True)
+        (tmp_path / rel / ".eos" / "id.txt").write_text(rel, encoding="utf-8")
+    expected = [tmp_path / "outer" / ".eos", tmp_path / "outer" / "ui" / "inner" / ".eos"]
+    assert sorted(reconcile.walk_root_for_eos(tmp_path)) == expected
+    assert sorted(reconcile.walk_root_for_eos(tmp_path / "outer")) == expected

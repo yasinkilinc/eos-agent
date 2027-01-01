@@ -1,7 +1,7 @@
 """Reconcile scan-roots with the eos_instances table (ID-first).
 
 Walks each registered scan-root, finds every ``.eos/id.txt`` beneath it
-(stopping deeper at nested .eos boundaries), and upserts the matching row
+(projects nested in a project included), and upserts the matching row
 by ID. Bridge fields (engine_version, tech_stack, last_scanned_at,
 metadata) are read from the engine artifacts sitting next to id.txt:
 
@@ -135,26 +135,20 @@ def walk_root_for_eos(root: Path) -> List[Path]:
     """Return absolute paths to every .eos directory beneath root.
 
     Uses os.walk (Python 3.11 compatible; ``Path.walk`` requires 3.12).
-    Prunes common build/dependency directories and stops descending at each
-    .eos boundary so a located project's internal tree is not traversed.
+    Prunes common build/dependency directories, and continues below a located
+    project: one nested in it is an instance of its own.
     """
     found: List[Path] = []
     root = root.resolve()
     if not root.is_dir():
         return found
 
-    # If the scan root is itself a project, its .eos is the only one of interest.
-    if (root / _EOS_DIR).is_dir():
-        return [root / _EOS_DIR]
-
     for dirpath, dirnames, _ in os.walk(root, topdown=True, followlinks=False):
         # Prune ignored dirs in-place to control os.walk descent.
-        dirnames[:] = [d for d in dirnames if d not in _RECONCILE_IGNORE]
+        dirnames[:] = [d for d in dirnames if d not in _RECONCILE_IGNORE and d != _EOS_DIR]
         eos_path = Path(dirpath) / _EOS_DIR
         if eos_path.is_dir():
             found.append(eos_path)
-            # Stop at the project boundary; do not descend into this project.
-            dirnames[:] = []
     return found
 
 
