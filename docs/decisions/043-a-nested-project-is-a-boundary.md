@@ -18,7 +18,7 @@ false, a Python module matched to a TypeScript file of another project.
 - A subdirectory holding `.eos/id.txt` is a project of its own. `id.txt` is the identity
   `eos init` writes and reconcile keys on. A bare `.eos` is not enough: a notes directory can
   live in one, and unrelated tools create one.
-- The scan and the language detection stop there. The scan prints what it left out, and does not
+- The scan, the language detection and the tech stack stop there. The scan prints what it left out, and does not
   count the files, because counting would walk the tree it skips.
 - `eos impact` on a file of a nested project names that project and the command to run.
 - The UI lists nested projects. It used to stop at the outer one.

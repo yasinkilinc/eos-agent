@@ -204,8 +204,6 @@ class Scanner:
     def scan(self, full: bool = False) -> ProjectSemantic:
         project = ProjectSemantic()
         detected = PluginRegistry.detect_languages(self.root, self.include_nested)
-        if not detected:
-            return project
 
         present_paths: Set[str] = set()
         for rel_file in self._walk(self.root, project.report):
@@ -214,8 +212,7 @@ class Scanner:
 
         self._carry_cached_parents(project)
 
-        if not full:
-            self.cache.remove_missing(present_paths)
+        self.cache.remove_missing(present_paths)
 
         self.cache.save()
         return project
@@ -260,8 +257,6 @@ class Scanner:
 
         project = ProjectSemantic()
         detected = PluginRegistry.detect_languages(self.root, self.include_nested)
-        if not detected:
-            return project
 
         present_paths: Set[str] = set()
         for rel_file in self._walk(self.root, project.report):
@@ -271,17 +266,16 @@ class Scanner:
         for label, parent_root in parent_roots.items():
             if not parent_root.is_dir():
                 continue
+            own = len(project.report.nested_projects)
             for rel_file in self._walk(parent_root, project.report):
                 storage_key = f"{PARENT_PREFIX}{label}/{rel_file}"
                 present_paths.add(storage_key)
                 self._process_file(storage_key, parent_root / rel_file, detected, project, full)
+            project.report.nested_projects[own:] = [
+                f"{PARENT_PREFIX}{label}/{path}" for path in project.report.nested_projects[own:]]
 
-        # Matches scan()'s existing asymmetry: a --full run reparses
-        # everything but never prunes (unchanged pre-existing behaviour,
-        # not something this task introduces); only the incremental path
-        # prunes, now scoped by which parent labels were actually walked.
-        if not full:
-            self.cache.remove_missing(present_paths, parent_labels_scanned=set(parent_roots))
+        # Scoped by which parent labels were actually walked.
+        self.cache.remove_missing(present_paths, parent_labels_scanned=set(parent_roots))
 
         self.cache.save()
         return project

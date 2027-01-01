@@ -138,3 +138,22 @@ def test_walk_finds_projects_inside_a_project(tmp_path):
     expected = [tmp_path / "outer" / ".eos", tmp_path / "outer" / "ui" / "inner" / ".eos"]
     assert sorted(reconcile.walk_root_for_eos(tmp_path)) == expected
     assert sorted(reconcile.walk_root_for_eos(tmp_path / "outer")) == expected
+
+
+@pytest.mark.parametrize("copy", ["snap/copy", ".worktrees/wt", "target/wt"])
+def test_a_copy_inside_a_project_does_not_take_its_row(conn, tmp_path, copy):
+    outer = tmp_path / "outer"
+    for project in (outer, outer / copy):
+        (project / ".eos").mkdir(parents=True)
+        (project / ".eos" / "id.txt").write_text("same-id", encoding="utf-8")
+    db.upsert_scan_root(conn, str(outer))
+    for _ in range(2):
+        report = reconcile.reconcile(conn)
+        assert [i["path"] for i in db.list_instances(conn)] == [str(outer)]
+        assert len(report.added + report.updated) == 1
+
+
+def test_the_walk_skips_what_the_scanner_skips():
+    from core.scanner import DEFAULT_IGNORE
+
+    assert DEFAULT_IGNORE <= reconcile._RECONCILE_IGNORE

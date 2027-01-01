@@ -25,12 +25,14 @@ from . import db
 _EOS_DIR = ".eos"
 
 # Directories never traversed when walking scan-roots for .eos instances.
-# Mirrors core.scanner.DEFAULT_IGNORE so reconcile does not descend into
-# node_modules / .venv / build outputs while locating instances.
+# A superset of what the scanner skips, so a worktree or a build output inside a
+# project is not listed as a project. Spelled out because ui/ does not import
+# core/ (see watcher.py); a test keeps the two in step.
 _RECONCILE_IGNORE = {
-    ".git", "__pycache__", ".venv", "venv", "node_modules",
-    "dist", "build", ".next", ".turbo", ".mypy_cache",
-    ".pytest_cache", ".egg-info", ".tox", "Pods", ".build",
+    ".git", ".claude", "__pycache__", ".venv", "venv", "node_modules",
+    "dist", "build", "target", "bin", ".mvn", ".gradle", ".next", ".turbo",
+    ".mypy_cache", ".pytest_cache", ".egg-info", ".tox", ".worktrees",
+    "graphify-out", ".scratch", "logs", "Pods", ".build",
 }
 
 
@@ -145,7 +147,7 @@ def walk_root_for_eos(root: Path) -> List[Path]:
 
     for dirpath, dirnames, _ in os.walk(root, topdown=True, followlinks=False):
         # Prune ignored dirs in-place to control os.walk descent.
-        dirnames[:] = [d for d in dirnames if d not in _RECONCILE_IGNORE and d != _EOS_DIR]
+        dirnames[:] = [d for d in sorted(dirnames) if d not in _RECONCILE_IGNORE and d != _EOS_DIR]
         eos_path = Path(dirpath) / _EOS_DIR
         if eos_path.is_dir():
             found.append(eos_path)
@@ -194,6 +196,7 @@ def reconcile(conn: sqlite3.Connection) -> ReconcileReport:
     report = ReconcileReport()
     scanned_at = now_iso()
     alive_paths: List[str] = []
+    seen: set[str] = set()
     roots = db.list_scan_roots(conn)
 
     for root in roots:
@@ -202,9 +205,13 @@ def reconcile(conn: sqlite3.Connection) -> ReconcileReport:
         if not root_path.is_dir():
             continue
         for eos_dir in walk_root_for_eos(root_path):
-            row = upsert_one(conn, eos_dir, scanned_at)
-            if not row:
+            # A copy of a project carries its id. The walk meets the outer
+            # directory first, and that one keeps the row.
+            instance_id = read_id_file(eos_dir)
+            if not instance_id or instance_id in seen:
                 continue
+            seen.add(instance_id)
+            row = upsert_one(conn, eos_dir, scanned_at)
             if row.get("_was_existing"):
                 report.updated.append(row["id"])
             else:

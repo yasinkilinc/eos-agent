@@ -10,7 +10,11 @@ Every EOS release, newest first.
   holds others. `[scan] nested = "include"` keeps one graph.
 - **`eos impact` names the nested project that owns a file**, with the command to run there. A
   file it does not know is now one error line and exit code 1.
-- **The UI lists projects nested in a project.** It stopped at the outer one.
+- **The UI lists projects nested in a project.** It stopped at the outer one. A copy with the same
+  `id.txt` inside a project does not take that project's place, and directories the scan ignores
+  are not searched.
+- **`eos scan --full` drops files that are gone from the cache**, as a plain scan does. A scan of a
+  project with no code EOS parses does too, and now says what it skipped.
 
 ## What changed in 2.16.0
 

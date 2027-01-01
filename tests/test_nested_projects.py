@@ -5,7 +5,9 @@ import pytest
 
 from core import inspector
 from core.eos import main
+from core.knowledge.builder import KnowledgeBuilder
 from core.lib.cache_store import CacheStore
+from core.lib.nested import is_instance
 from core.scanner import Scanner
 
 
@@ -127,3 +129,60 @@ def test_impact_answers_for_an_included_nested_file(tmp_path):
 def test_the_impact_command_prints_the_pointer(tmp_path, capsys):
     assert main(["impact", str(_tree(tmp_path)), "ui/inner/app.ts"]) == 1
     assert capsys.readouterr().err.startswith("error: ui/inner/app.ts belongs to the nested project ui/inner; ")
+
+
+def test_a_directory_that_cannot_be_read_is_not_a_project(tmp_path, monkeypatch):
+    def refuse(self):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "is_file", refuse)
+    assert is_instance(tmp_path) is False
+
+
+def _cached(outer: Path) -> str:
+    return (outer / ".eos" / "data" / "cache" / "file_cache.json").read_text(encoding="utf-8")
+
+
+def test_a_project_whose_code_is_all_nested_reports_it_and_empties_the_cache(tmp_path):
+    outer = _tree(tmp_path)
+    (outer / "main.py").unlink()
+    marker = outer / "ui" / "inner" / ".eos" / "id.txt"
+    marker.unlink()
+    _scan(outer)
+    assert "ui/inner/app.ts" in _cached(outer)
+    marker.write_text("id-inner", encoding="utf-8")
+    project = _scan(outer, full=False)
+    assert project.files == []
+    assert project.report.nested_projects == ["ui/inner"]
+    assert "ui/inner/app.ts" not in _cached(outer)
+
+
+def test_a_full_scan_also_drops_nested_files_from_the_cache(tmp_path):
+    outer = _tree(tmp_path)
+    marker = outer / "ui" / "inner" / ".eos" / "id.txt"
+    marker.unlink()
+    _scan(outer)
+    marker.write_text("id-inner", encoding="utf-8")
+    _scan(outer, full=True)
+    assert "ui/inner/app.ts" not in _cached(outer)
+
+
+@pytest.mark.parametrize("config, expected", [("", False), ('[scan]\nnested = "include"\n', True)])
+def test_a_nested_manifest_counts_only_when_included(tmp_path, config, expected):
+    outer = _project(tmp_path / "outer", config)
+    (outer / "main.py").write_text("x = 1\n", encoding="utf-8")
+    inner = _project(outer / "ui")
+    (inner / "package.json").write_text('{"dependencies": {"react": "19"}}', encoding="utf-8")
+    graph = KnowledgeBuilder().build(_scan(outer), root=outer)
+    assert ("react" in graph.tech_stack) is expected
+
+
+def test_a_project_nested_in_a_linked_parent_is_named_under_the_parent(tmp_path):
+    outer = _project(tmp_path / "outer")
+    (outer / "main.py").write_text("x = 1\n", encoding="utf-8")
+    parent = tmp_path / "upstream"
+    _project(parent / "lib")
+    (parent / "base.py").write_text("y = 1\n", encoding="utf-8")
+    scanner = Scanner(outer, CacheStore(outer / ".eos" / "data" / "cache"))
+    project = scanner.scan_with_links({"parent": parent})
+    assert project.report.nested_projects == ["@parent:parent/lib"]

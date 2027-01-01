@@ -516,10 +516,10 @@ class KnowledgeBuilder:
                     stack.add("javascript")
             if file.language == "java":
                 stack.add("java")
-        stack.update(self._stack_from_manifests())
+        stack.update(self._stack_from_manifests(set(project.report.nested_projects)))
         return sorted(stack)
 
-    def _stack_from_manifests(self) -> Set[str]:
+    def _stack_from_manifests(self, nested: Set[str] = frozenset()) -> Set[str]:
         """Read the frameworks a project declares about itself.
 
         Mapping language to language made TechStack.md byte-identical -- 48
@@ -530,7 +530,7 @@ class KnowledgeBuilder:
         returns early when no plugin claims the extension, so pom.xml,
         pyproject.toml and requirements.txt never enter the semantic model at
         all. Only the root and its direct children are consulted; a manifest
-        deeper than that describes a subproject, not this one.
+        deeper than that, or one in a nested project, describes another project.
         """
         found: Set[str] = set()
         if self._root is None:
@@ -542,7 +542,7 @@ class KnowledgeBuilder:
         except OSError:
             children = []
         for child in children:
-            if child.name.startswith("."):
+            if child.name in nested or child.name.startswith("."):
                 continue
             candidates.extend(child / name for name in self._MANIFESTS)
 

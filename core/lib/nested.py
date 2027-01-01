@@ -10,7 +10,10 @@ from pathlib import Path
 
 
 def is_instance(directory: Path) -> bool:
-    return (directory / ".eos" / "id.txt").is_file()
+    try:
+        return (directory / ".eos" / "id.txt").is_file()
+    except OSError:  # a directory another user owns: not readable, so not ours to judge
+        return False
 
 
 def owner_below(root: Path, relative_path: str) -> Path | None:
