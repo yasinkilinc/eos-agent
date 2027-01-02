@@ -2,6 +2,16 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.18.0
+
+- **A session you come back to after an hour can continue from a note.** With
+  `[hooks] cold_note_tokens` set, the first prompt sent to a main session of that size
+  whose prompt cache has expired is held while a small model writes a note from the
+  transcript. The conversation is compacted into the card of 2.14.0 around that note, and
+  the prompt is sent again. Without it, that prompt writes the whole conversation to the
+  cache at twice the input price. Off by default; needs the plugin of this version
+  (ADR-044).
+
 ## What changed in 2.17.0
 
 - **A scan stops at a project inside the project.** A subdirectory with its own `.eos/id.txt` has

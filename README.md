@@ -363,6 +363,33 @@ What to know before turning it on:
 The measurements and the ways tried:
 [ADR-041](docs/decisions/041-eos-builds-the-compaction-result.md).
 
+**A note for a cold session.** The prompt cache lasts an hour. The first prompt after that
+writes the whole conversation again, at twice the input price. EOS can continue from a
+note instead. It is off by default and needs neither of the settings above:
+
+```toml
+[hooks]
+cold_note_tokens = 100000    # a session of at least this size; 0 turns it off
+```
+
+Your prompt is held, haiku writes the note from the transcript, the conversation is
+compacted into the card above with the note as its summary, and your prompt is sent again.
+This also works in a session you closed and opened again.
+
+What to know before turning it on:
+
+- The session goes on from a summary. The full conversation stays in the transcript.
+- The prompt you see sent again is marked as the plugin's, and its `@file` mentions are
+  not expanded.
+- A slash command, or a prompt with an image or a file attached, is not held: it goes to
+  the whole conversation.
+- If no note can be written, nothing is compacted and your prompt goes to the whole
+  conversation.
+- The plugin has to be 2.18.0 too.
+
+The measurements:
+[ADR-044](docs/decisions/044-continue-from-a-note-when-the-cache-is-cold.md).
+
 ## CLI
 
 | Command | Purpose |

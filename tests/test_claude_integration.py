@@ -95,7 +95,7 @@ def test_every_plugin_hook_names_an_event_the_engine_handles():
                 assert hook["command"].startswith('"${CLAUDE_PLUGIN_ROOT}/hooks/eos-hook" ')
                 named.add(hook["command"].split()[-1])
     # The plugin's module calls these itself, around its own compaction; no harness event does.
-    by_module = {"compact-due", "compact-card"}
+    by_module = {"compact-due", "compact-card", "cold-due"}
     assert named == set(hooks.EVENTS) - by_module
     assert by_module <= set(hooks.EVENTS)
 

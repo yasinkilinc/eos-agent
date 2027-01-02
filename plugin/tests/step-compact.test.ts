@@ -28,6 +28,10 @@ const HARNESS: SessionCompactResult = {
 }
 const REPLACED: SessionCompactResult = { messages: [{ role: 'user', text: CARD, toolUses: [] }] }
 
+const COLD = JSON.stringify({ instructions: 'Continue from the note.', prompt: 'Write the note.' })
+const HOUR = 3_600_000
+const SDK = { text: 'carry on', wait: false, origin: { kind: 'sdk' } } as const
+
 type Reply = { exitCode?: number; stdout?: string; error?: string }
 type Compacting = {
   /** What `eos-hook compact-card` answers. */
@@ -409,5 +413,190 @@ describe('step-compact', () => {
     await clock.advance(5000)
     expect(results).toEqual([REPLACED, HARNESS])
     expect(cards.length).toBe(1)
+  })
+})
+
+/** The engine beneath the plugin for a prompt sent to a cold session. */
+function coldEngine(
+  on: On,
+  {
+    due = { stdout: COLD } as Reply,
+    card = { stdout: CARD } as Reply,
+    note = { isAnswered: true, text: 'THE NOTE' } as { isAnswered: boolean; text?: string } | Error,
+    compact = async (): Promise<unknown> => {},
+  } = {},
+) {
+  const clock = mock.clock(on)
+  const events: string[] = []
+  const sent: Args<'prompt.submit'>[] = []
+  const asked: unknown[] = []
+  const cards: unknown[] = []
+  const prompts: string[] = []
+  const compactions: unknown[] = []
+  on('prompt.submit', ($, e) => {
+    events.push('prompt ' + e.text)
+    sent.push(e)
+    return { text: e.text }
+  })
+  on('turn.complete', ($, e) => ({ text: e.answer }))
+  on('session.id', () => ({ value: 'session-1' }))
+  on('session.cwd', () => ({ value: '/work/project' }))
+  on('process.hookEnv', () => ({ value: ENV }))
+  on('process.run', ($, e) => {
+    const isDue = e.argv[1] === 'cold-due'
+    if (isDue) asked.push(e.argv)
+    if (e.argv[1] === 'compact-card') cards.push(JSON.parse(String(e.init?.stdin)))
+    const { exitCode = 0, stdout = '', error } = isDue ? due : e.argv[1] === 'compact-card' ? card : {}
+    if (error) throw new Error(error)
+    return { value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('model.complete', ($, e) => {
+    prompts.push(String(e.prompt))
+    if (note instanceof Error) throw note
+    const usage = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+    return {
+      value: note.isAnswered
+        ? { isAnswered: true, text: note.text ?? '', usage }
+        : { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage },
+    } as never
+  })
+  on('command.run', async ($, e) => {
+    events.push(`/${e.command} ${e.args}`)
+    await compact()
+    return { text: '' }
+  })
+  on('session.compact', ($, e) => {
+    compactions.push(e)
+    return HARNESS
+  })
+  return { clock, events, sent, asked, cards, prompts, compactions }
+}
+
+describe('cold note', () => {
+  const COLD_OWN: Args<'session.compact'> = {
+    trigger: 'manual',
+    instructions: 'Continue from the note.',
+    messages: [
+      { role: 'user', text: 'fix the flow', toolUses: [] },
+      {
+        role: 'assistant',
+        text: 'Looking.',
+        toolUses: [{ tool_use_id: 'u1', tool: 'Bash', input: { command: 'git status' } }],
+      },
+      { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 'u1', text: 'clean\n' + 'x'.repeat(9000), isError: false }] },
+      { role: 'assistant', text: 'It is fixed.', toolUses: [] },
+    ] as SessionMessage[],
+  }
+
+  test('the first prompt of a cold session is held, and sent after the compaction', async ($, on) => {
+    const { clock, events, sent } = coldEngine(on)
+    const first = await $.prompt.submit(SDK)
+    expect(typeof first.drop).toBe('string')
+    expect(events).toEqual([])
+    await clock.advance(5000)
+    expect(events).toEqual(['/compact Continue from the note.', 'prompt carry on'])
+    expect(sent[0]?.origin).toEqual({ kind: 'plugin', name: 'eos', asUser: true })
+  })
+
+  test('the compaction results in the card around the note, without the harness', async ($, on) => {
+    const results: SessionCompactResult[] = []
+    const { clock, cards, prompts, compactions } = coldEngine(on, {
+      compact: async () => results.push(await $.session.compact(COLD_OWN)),
+    })
+    await $.prompt.submit(SDK)
+    await clock.advance(5000)
+    expect(results).toEqual([REPLACED])
+    expect(compactions).toEqual([])
+    expect(cards).toEqual([
+      { session_id: 'session-1', cwd: '/work/project', compact_summary: 'THE NOTE', last_assistant_message: 'It is fixed.' },
+    ])
+    expect(prompts.length).toBe(1)
+    for (const part of ['fix the flow', 'Looking.', 'git status', 'clean', 'It is fixed.', 'Write the note.']) {
+      expect(prompts[0]).toContain(part)
+    }
+    expect((prompts[0] ?? '').length).toBeLessThan(2000)
+  })
+
+  for (const [name, options] of [
+    ['the model refused', { note: { isAnswered: false } }],
+    ['the model threw', { note: new Error('blocked') }],
+    ['the note is empty', { note: { isAnswered: true, text: ' ' } }],
+    ['the card script failed', { card: { exitCode: 1 } }],
+  ] as const) {
+    test(`no note skips the compaction and the prompt still goes: ${name}`, async ($, on) => {
+      const results: SessionCompactResult[] = []
+      const { clock, sent, compactions } = coldEngine(on, {
+        ...options,
+        compact: async () => results.push(await $.session.compact(COLD_OWN)),
+      })
+      await $.prompt.submit(SDK)
+      await clock.advance(5000)
+      expect(results.length).toBe(1)
+      expect(typeof results[0]?.skip).toBe('string')
+      expect(compactions).toEqual([])
+      expect(sent.map(e => e.text)).toEqual(['carry on'])
+    })
+  }
+
+  test('a failing /compact still sends the prompt', async ($, on) => {
+    const { clock, sent } = coldEngine(on, {
+      compact: async () => {
+        throw new Error('refused')
+      },
+    })
+    await $.prompt.submit(SDK)
+    await clock.advance(5000)
+    expect(sent.map(e => e.text)).toEqual(['carry on'])
+  })
+
+  test('a prompt sent while the note is written waits its turn', async ($, on) => {
+    const { clock, sent, asked } = coldEngine(on, {
+      compact: async () => {
+        expect(typeof (await $.prompt.submit({ ...SDK, text: 'and this' })).drop).toBe('string')
+      },
+    })
+    await $.prompt.submit(SDK)
+    await clock.advance(5000)
+    expect(sent.map(e => e.text)).toEqual(['carry on', 'and this'])
+    expect(asked.length).toBe(1)
+  })
+
+  for (const [name, due] of [
+    ['a warm or small session', {}],
+    ['an older engine', { exitCode: 2, stdout: 'unknown event' }],
+    ['a missing script', { error: 'ENOENT' }],
+    ['text that is not JSON', { stdout: 'usage' }],
+  ] as const) {
+    test(`the prompt goes straight through: ${name}`, async ($, on) => {
+      const { clock, events } = coldEngine(on, { due })
+      expect((await $.prompt.submit(SDK)).text).toBe('carry on')
+      await clock.advance(5000)
+      expect(events).toEqual(['prompt carry on'])
+    })
+  }
+
+  for (const [name, prompt] of [
+    ['a notification', { ...SDK, origin: { kind: 'task-notification' } }],
+    ['a slash command', { ...SDK, command: 'cost' }],
+    ['an image', { ...SDK, attachments: [{ type: 'image', id: 'i1' }] }],
+    ['a prompt typed over a turn', { ...SDK, turnId: 't1' }],
+  ] as const) {
+    test(`never asked for ${name}`, async ($, on) => {
+      const { asked, sent } = coldEngine(on)
+      await $.prompt.submit(prompt as never)
+      expect(asked).toEqual([])
+      expect(sent.length).toBe(1)
+    })
+  }
+
+  test('after a turn of this process it asks only once the hour has passed', async ($, on) => {
+    const { clock, asked } = coldEngine(on, { due: {} })
+    await $.turn.complete(TURN)
+    await clock.advance(HOUR - 1000)
+    await $.prompt.submit(SDK)
+    expect(asked).toEqual([])
+    await clock.advance(2000)
+    await $.prompt.submit(SDK)
+    expect(asked.length).toBe(1)
   })
 })
