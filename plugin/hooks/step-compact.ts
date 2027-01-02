@@ -15,7 +15,7 @@ const PERSON = new Set(['composer', 'bridge', 'sdk'])
 const TRANSCRIPT_LIMIT = 300_000
 const TOOL_LIMIT = 300
 const HELD =
-  'EOS: the prompt cache expired, so a short note is being written from the conversation. Your message is sent again by itself.'
+  'EOS: the prompt cache expired, so a short note is being written from the conversation. Keep the session open: your message is sent again by itself.'
 /** When the main session's last turn of this process ended. */
 let endedAt: number | undefined
 /** The prompts held while a note is written; undefined when none is. */
@@ -178,7 +178,8 @@ export const register: Register = on => {
       }
       if (held !== undefined) {
         held.push(e.text)
-        return { drop: HELD }
+        // With the text: a session closed before the note is done never sends it.
+        return { drop: `${HELD}\n\n${e.text}` }
       }
     }
     // Typed while a turn runs, it is submitted at Enter: before that turn ends, so `seen` counts it.

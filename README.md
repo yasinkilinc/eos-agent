@@ -383,6 +383,8 @@ What to know before turning it on:
   not expanded.
 - A slash command, or a prompt with an image or a file attached, is not held: it goes to
   the whole conversation.
+- Keep the session open until the answer starts. Closed before that, the prompt is not sent
+  again; its text stays in the notice.
 - If no note can be written, nothing is compacted and your prompt goes to the whole
   conversation.
 - The plugin has to be 2.18.0 too.

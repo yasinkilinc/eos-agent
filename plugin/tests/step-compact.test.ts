@@ -498,6 +498,11 @@ describe('cold note', () => {
     expect(sent[0]?.origin).toEqual({ kind: 'plugin', name: 'eos', asUser: true })
   })
 
+  test('the notice holds the prompt, which a session closed meanwhile never sends again', async ($, on) => {
+    coldEngine(on)
+    expect((await $.prompt.submit(SDK)).drop).toContain('carry on')
+  })
+
   test('the compaction results in the card around the note, without the harness', async ($, on) => {
     const results: SessionCompactResult[] = []
     const { clock, cards, prompts, compactions } = coldEngine(on, {

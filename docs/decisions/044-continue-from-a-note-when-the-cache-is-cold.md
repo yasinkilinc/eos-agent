@@ -2,8 +2,7 @@
 
 ## Status
 
-Accepted, 2027-01-02 (2.18.0), off by default. Extends ADR-041. A live run in an
-editor extension is still to come; what was tried is under "Checked".
+Accepted, 2027-01-02 (2.18.0), off by default. Extends ADR-041.
 
 ## Context
 
@@ -53,7 +52,11 @@ there. That is why the prompt is dropped and sent again.
   `session.compact` hook that returned its own message took a session from 43,797
   tokens to 882 in 652 ms, and the next answer used the message.
 - `claude plugin test plugin` and `tests/test_hooks_cold_note.py`.
-- Not tried yet: a reopened session in an editor extension, and a long real session.
+- Two real sessions reopened in an editor extension (2.1.358), 4 and 5 days old. One went
+  from 200,009 tokens to a card of 3,641 in 8.3 s, and the prompt sent again was answered
+  correctly 26 s after it was held; that first call wrote 24,736 tokens to the cache. The
+  other went from 141,297 to 2,652 in 6.9 s, but its process was closed as the note was
+  finished, so the prompt was never sent again. Since 2.18.1 the notice holds its text.
 
 ## Consequences
 
@@ -63,5 +66,5 @@ there. That is why the prompt is dropped and sent again.
   does not expand its `@file` mentions.
 - A prompt with an image or a file is not held, because it could not be sent again. It
   goes to the cold conversation.
-- The prompt waits for the small model.
+- The prompt waits for the small model. A session closed meanwhile does not send it again.
 - With the setting on, the first prompt of each process starts one more hook script.

@@ -2,6 +2,12 @@
 
 Every EOS release, newest first.
 
+## What changed in 2.18.1
+
+- **A prompt held for a note is not lost when the session is closed.** The notice shown while
+  the note is written now holds the prompt's text and asks to keep the session open. A session
+  closed in those seconds never sent the prompt again, and its text was nowhere.
+
 ## What changed in 2.18.0
 
 - **A session you come back to after an hour can continue from a note.** With
